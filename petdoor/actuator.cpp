@@ -589,6 +589,34 @@ bool consumeResult(Result &out) {
   return true;
 }
 
+uint8_t failureLogRows(const Result &r, LogRow out[2]) {
+  if (r.outcome == OUT_NO_MOVE) {
+    out[0] = {LOG_NO_MOVEMENT, static_cast<uint8_t>(r.target), 0};
+    return 1;
+  }
+  if (r.outcome != OUT_STALLED) return 0;
+  // The flags ride on the stall so the server can tell a failsafe reversal
+  // that itself stalled from an ordinary one.
+  out[0] = {LOG_STALLED, static_cast<uint8_t>(r.target), static_cast<int16_t>(r.flags)};
+  // gaveUp is only ever set on a stalled CLOSE, but the target is checked as
+  // well: a GAVE_UP row means "the door is staying open", and that is a claim
+  // about the close budget specifically.
+  if (r.target == DOOR_CLOSED && r.gaveUp) {
+    out[1] = {LOG_GAVE_UP, r.attempt, 0};
+    return 2;
+  }
+  return 1;
+}
+
+bool commitLogRow(const Result &r, LogRow &out) {
+  if (r.outcome != OUT_ARRIVED && r.outcome != OUT_ASSUMED && r.outcome != OUT_UNTIMED) {
+    return false;
+  }
+  out = {r.target == DOOR_OPEN ? LOG_OPEN : LOG_CLOSE, static_cast<uint8_t>(r.source),
+         static_cast<int16_t>(r.flags)};
+  return true;
+}
+
 bool popNote(Note &out) {
   if (g_noteCount == 0) return false;
   out = g_notes[0];

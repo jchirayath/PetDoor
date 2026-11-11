@@ -9,7 +9,12 @@
 
 #pragma once
 
-#if defined(__has_include)
+// PETDOOR_IGNORE_SECRETS is for the host test builds, and only for them. A
+// quoted include resolves against THIS directory first, so no -I flag can
+// shadow secrets.h — and without this switch the simulator would silently
+// compile in whatever timings the person running it has on their own door, and
+// pass or fail differently from CI, which has no secrets.h at all.
+#if defined(__has_include) && !defined(PETDOOR_IGNORE_SECRETS)
 #if __has_include("secrets.h")
 #include "secrets.h"
 #endif

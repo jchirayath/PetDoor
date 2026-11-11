@@ -33,10 +33,26 @@ filters, the hysteresis state machine and both `millis()`-wrap cases) and
 `sensor_verdict.h` (both sensor-health decision tables). `tests/server/run.sh`
 adds 53 on the log server's alerting.
 
+**`tests/run.sh` runs every suite and prints one issue list** — run it rather
+than the suites one at a time. Besides host and server it runs `tests/sim/`: the
+real `door`, `actuator`, `position`, `vibration`, `proximity`, `eventlog`,
+`maintenance` and `schedule` modules against a model of the reference door
+(`tests/sim/plant.*`, numbers from the measurements below), ~216 checks; and
+`tests/server/test_e2e.py`, which uploads the simulated door's real event log to
+the real server over HTTP, has the firmware's own verifier judge the server's
+signed command reply, and catches the mail in a local SMTP sink.
+
+**`tests/KNOWN_ISSUES.md` is the one list of what the tests show to be wrong.**
+A failure listed there is reported but does not fail the run; an unlisted one
+does, and so does a listed one that has stopped failing — a fix deletes its row
+in the same change. Never add a row just to make a run green.
+
 What is left untested needs a chip, a radio or a relay, and that is the honest
 boundary rather than a backlog — see `docs/PARKING_LOT.md`. The rule for extending
 it: **if logic can be lifted out of the hardware path, lift it and test it.**
-`sensor_verdict.h` exists for that reason and nothing else.
+`sensor_verdict.h`, `door_policy.h` and `wire_auth.*` exist for that reason and
+nothing else. `tests/sim/sim_door.cpp` mirrors `controlTask()`'s order by hand
+because the sketch cannot be compiled off the chip — change one, change both.
 
 Then compile — for both stacks:
 
@@ -452,6 +468,8 @@ the folder name and `petdoor.ino` in sync or Arduino IDE stops recognising it.
 | `schedule.*` | Time windows in which the beacon may not open the door. Inert without a clock |
 | `vibration.*` | Optional sensor answering "did it START moving", by counting edges in an ISR |
 | `sensor_verdict.h` | The sensor-health decisions as pure functions, so they can be host-tested. No Arduino, no config.h, no globals |
+| `door_policy.h` | Which gate stops the beacon (`decideDoor`), whether WiFi may have the antenna (`uploaderIdle`), whether a reed saw an uncommanded travel. Pure, same rules as `sensor_verdict.h` |
+| `wire_auth.*` | HMAC signing of uploads, the verdict on a server reply, splitting it into commands. No radio; `wifi_logger.cpp` does the talking |
 
 ## The bug this project exists to fix
 
