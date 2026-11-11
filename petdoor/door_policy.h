@@ -115,3 +115,29 @@ inline bool isUncommanded(uint8_t from, uint8_t seen, uint32_t lastTravelEndedMs
   if (lastTravelEndedMs == 0) return true;
   return (nowMs - lastTravelEndedMs) > settleMs;
 }
+
+// An uncommanded travel was MEASURED. Does it take manual control?
+//
+// Not always, because being wrong is not symmetric — the same argument as
+// invariant 19. Manual control does not expire and makes the beacon inert, so
+// a wrong seizure after a CLOSE leaves the door shut with nothing automatic to
+// open it, while a wrong seizure after an OPEN leaves it open.
+//
+//   OPEN               always seizes: the worst case is a door held open.
+//   CLOSED, absent     seizes: somebody shut a door nobody needs, and means it.
+//   CLOSED, present    does NOT seize. The collar is at the door, so holding it
+//                      shut is the one outcome that can lock her out. It is
+//                      still logged, chimed and mailed; the beacon reopens it.
+//
+// The present case is not hypothetical. The vendor controller was watched
+// leaving the open limit ~15 s after arriving (F2), and on a door with that
+// mode left enabled the old rule turned the controller's own close into
+// "a person took control" — the door stayed shut on the animal standing at it
+// until somebody sent `door auto` (tests/sim, DOOR-2). Somebody who really
+// wants the door shut with her there has `x`, `lock close` and the portal,
+// all of which are commands and none of which is guessed at.
+inline bool uncommandedTakesControl(uint8_t seen, bool present) {
+  if (seen == 1) return true;           // DOOR_OPEN
+  if (seen == 2) return !present;       // DOOR_CLOSED
+  return false;
+}

@@ -2733,13 +2733,22 @@ void updatePosition(uint32_t nowMs) {
       EventLog::record(LOG_UNCOMMANDED, static_cast<uint8_t>(seen),
                        g_tracker.filteredRssi());
       Chime::play(CHIME_UNCOMMANDED);
-      // A hand on the door counts as taking control of it. On THIS door that
-      // inference is safe: the flap is a motorised vertical panel, so wind
-      // cannot blow it shut and an animal cannot push it — an uncommanded
-      // travel is a person. On a door where that is not true this would be the
-      // wrong rule, because a gust would silently stop the door working; see
-      // docs/SAFETY.md.
-      enterOverride("the door was moved by hand", millis(), OVR_SRC_BY_HAND);
+      // A hand on the door counts as taking control of it — EXCEPT a close
+      // with the collar at the door, which door_policy.h's
+      // uncommandedTakesControl() explains: held shut, that is the one
+      // outcome that locks her out, and the vendor controller's own
+      // auto-close (F2) produces exactly it. On THIS door the inference is
+      // otherwise safe: the flap is a motorised vertical panel, so wind cannot
+      // blow it shut and an animal cannot push it. On a door where that is not
+      // true this would be the wrong rule; see docs/SAFETY.md.
+      if (uncommandedTakesControl(seen, g_tracker.isPresent())) {
+        enterOverride("the door was moved by hand", millis(), OVR_SRC_BY_HAND);
+      } else {
+        Con.println(F("[pos] !! The collar is at the door, so this does NOT take"));
+        Con.println(F("[pos] !! manual control: held shut, it could lock her out."));
+        Con.println(F("[pos] !! The beacon will reopen it. To keep it shut, use"));
+        Con.println(F("[pos] !! `x` or `lock close`."));
+      }
 #if PETDOOR_ENABLE_WIFI
       // Worth a radio burst of its own. A door moving by itself is the kind of
       // thing you want to find in the dashboard the same evening, not at the

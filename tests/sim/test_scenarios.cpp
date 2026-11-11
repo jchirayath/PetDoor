@@ -244,9 +244,40 @@ TEST(a_portal_open_holds_and_door_auto_hands_it_back) {
   invariants(sim);
 }
 
-TEST(a_hand_closing_the_door_takes_manual_control) {
-  // A measured uncommanded travel seizes the door (invariant 24): logged, a
-  // flush requested, and nothing automatic moves it until `door auto`.
+TEST(a_hand_closing_the_door_while_she_is_away_takes_manual_control) {
+  // A measured uncommanded close with the collar away seizes the door
+  // (invariant 24): logged, a flush requested, and nothing automatic moves it
+  // until `door auto` — even when she later turns up. Somebody shut it on
+  // purpose; the door does not second-guess them.
+  SimConfig cfg;
+  cfg.startPos = 1.0;
+  SimDoor sim(cfg);
+  sim.explainFailures();
+  sim.boot();
+  // Silent, so the beacon path is inert and the door stays open until the hand.
+  sim.setBeacon(Beacon::walk({{60000, kSilent, kSilent}, {5000, kAway, kAtDoor},
+                              {3600000, kAtDoor, kAtDoor}}, sim.now()));
+  sim.run(40000);
+  sim.push(-1);
+  sim.run(20000);
+  check(sim.plant.atClosed(), "the hand shut it");
+  check(sim.countEvents(LOG_UNCOMMANDED) == 1, "UNCOMMANDED logged");
+  check(sim.manual(), "and with her away, the door is now under manual control");
+  bool flushed = false;
+  for (const auto &f : sim.flushes()) flushed |= std::string(f.why) == "uncommanded";
+  check(flushed, "an upload was requested so the dashboard hears about it tonight");
+  sim.run(5 * 60 * 1000);
+  check(sim.tracker.isPresent() && sim.plant.atClosed(),
+        "when she arrives later the beacon does NOT reopen it (manual)");
+  sim.doorAuto();
+  sim.run(30000);
+  check(sim.plant.atOpen(), "`door auto` hands it back and it opens for her");
+  invariants(sim);
+}
+
+TEST(a_hand_closing_the_door_on_her_does_not_lock_her_out) {
+  // DOOR-2. The same hand, with the collar at the door: logged and flushed
+  // exactly the same, but it does NOT seize the door, so the beacon reopens it.
   SimConfig cfg;
   cfg.startPos = 1.0;
   SimDoor sim(cfg);
@@ -255,36 +286,49 @@ TEST(a_hand_closing_the_door_takes_manual_control) {
   sim.setBeacon(Beacon::walk({{3600000, kAtDoor, kAtDoor}}, sim.now()));
   sim.run(40000);
   sim.push(-1);
-  sim.run(20000);
-  check(sim.plant.atClosed(), "the hand shut it");
-  check(sim.countEvents(LOG_UNCOMMANDED) == 1, "UNCOMMANDED logged");
-  check(sim.manual(), "and the door is now under manual control");
-  bool flushed = false;
-  for (const auto &f : sim.flushes()) flushed |= std::string(f.why) == "uncommanded";
-  check(flushed, "an upload was requested so the dashboard hears about it tonight");
-  sim.run(5 * 60 * 1000);
-  check(sim.plant.atClosed(), "with her standing at it, the beacon does NOT reopen it (manual)");
-  sim.doorAuto();
+  // Until the DOOR notices, not until the panel arrives: the reed is debounced
+  // for SENSOR_DEBOUNCE_MS before the firmware sees the closed end.
+  sim.runUntil([&] { return sim.countEvents(LOG_UNCOMMANDED) > 0; }, 20000);
+  check(sim.countEvents(LOG_UNCOMMANDED) == 1, "UNCOMMANDED is still logged");
+  check(!sim.manual(), "but the door is NOT under manual control");
   sim.run(30000);
-  check(sim.plant.atOpen(), "`door auto` hands it back and it opens for her");
+  check(sim.plant.atOpen(), "and the beacon has reopened it for her");
   invariants(sim);
 }
 
 TEST(a_vendor_auto_close_does_not_shut_her_out) {
   // F2: the vendor controller was watched leaving the open limit ~15 s after
-  // arriving, with nothing commanding it. The reeds see an uncommanded close,
-  // which invariant 24 treats as a PERSON taking control — so a door with that
-  // vendor mode still enabled seizes manual control and stays shut on an
-  // animal standing at it, with nothing automatic to reopen it.
+  // arriving, with nothing commanding it. The reeds see an uncommanded close.
+  // Before DOOR-2 that seized manual control and the door stayed shut on the
+  // animal standing at it. Now the beacon reopens it — and the vendor mode
+  // shuts it again, so the door CYCLES for as long as she stays. Fail-open, but
+  // a motor running every half minute; the UNCOMMANDED mail and chime are what
+  // tell somebody to go and switch that mode off.
   SimDoor sim;
   sim.explainFailures();
   sim.boot();
   sim.plant.setAutoClose(15000);
   sim.setBeacon(Beacon::walk({{20000, kAway, kAway}, {5000, kAway, kAtDoor},
                               {3600000, kAtDoor, kAtDoor}}, sim.now()));
-  sim.run(10 * 60 * 1000);
+  uint32_t closedSince = 0, longestShut = 0;
+  sim.runUntil([&] {
+    if (sim.tracker.isPresent() && !sim.plant.atOpen()) {
+      if (!closedSince) closedSince = sim.now();
+      if (sim.now() - closedSince > longestShut) longestShut = sim.now() - closedSince;
+    } else {
+      closedSince = 0;
+    }
+    return false;
+  }, 10 * 60 * 1000);
   check(sim.plant.stats().selfMoves >= 1, "the vendor controller did shut the door by itself");
-  check(sim.plant.atOpen(), "ten minutes later, with her at the door, it is open for her");
+  check(!sim.manual(), "it never took manual control while she was there");
+  CHECKF(longestShut <= 40000,
+         "the longest she was kept out was %u ms (a vendor close, then a cold reopen)",
+         longestShut);
+  CHECKF(sim.countEvents(LOG_UNCOMMANDED) >= 2,
+         "every vendor close is logged as UNCOMMANDED (%d) — that is the evidence to act on",
+         sim.countEvents(LOG_UNCOMMANDED));
+  invariants(sim);
 }
 
 TEST(a_schedule_window_refuses_opening_only_with_a_real_clock) {

@@ -70,12 +70,12 @@ static int scenario(const char *name, uint32_t epoch) {
                                sim.now()));
     sim.run(20 * 60 * 1000);
   } else if (std::strcmp(name, "hand") == 0) {
-    // She is at the open door; somebody shuts it by hand. The reeds see it,
-    // nothing commanded it, so the door logs UNCOMMANDED and goes MANUAL.
-    // (Not a collar in the hysteresis band: that never reads PRESENT, so the
-    // beacon would close the door itself before the hand got there.)
+    // Nobody about, and somebody shuts the open door by hand. The reeds see
+    // it, nothing commanded it, so the door logs UNCOMMANDED and — with the
+    // collar away — goes MANUAL. The beacon is silent so that the automatic
+    // path, which would otherwise close the door itself, stays inert.
     sim.plant.placeAt(1.0);
-    sim.setBeacon(Beacon::walk({{3600000, Beacon::kAtDoor, Beacon::kAtDoor}}, sim.now()));
+    sim.setBeacon(Beacon::walk({{3600000, Beacon::kSilent, Beacon::kSilent}}, sim.now()));
     sim.run(40000);
     sim.push(-1);
     sim.run(30000);

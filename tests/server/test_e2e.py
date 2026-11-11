@@ -343,6 +343,48 @@ def test_two_events_of_one_kind_in_one_second_both_survive():
     check(sorted(got) == [1, 6], f"both faults are stored (stored details: {got})")
 
 
+def test_an_existing_database_is_rekeyed_without_losing_a_row():
+    # The live server's database was created under the old key. migrate() must
+    # rebuild it — every row kept, src included — and then accept the
+    # same-second pair the old key dropped. Run twice to prove it is idempotent.
+    import sqlite3
+    old = os.path.join(_tmp, "old-schema.sqlite3")
+    c = sqlite3.connect(old)
+    c.executescript("""
+        CREATE TABLE settings (k TEXT PRIMARY KEY, v TEXT NOT NULL);
+        CREATE TABLE events (device TEXT NOT NULL, epoch INTEGER NOT NULL,
+            uptime INTEGER NOT NULL, boot INTEGER NOT NULL, type TEXT NOT NULL,
+            detail INTEGER NOT NULL, rssi INTEGER NOT NULL, received INTEGER NOT NULL,
+            src INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (device, boot, uptime, type));
+        CREATE INDEX events_epoch ON events(epoch);""")
+    c.executemany("INSERT INTO events VALUES(?,?,?,?,?,?,?,?,?)",
+                  [("door", 1794000000 + i, i, 1, "OPEN" if i % 2 else "CLOSE", 0, -60, 1, 3)
+                   for i in range(50)])
+    c.commit()
+    c.close()
+
+    live = srv.DB_PATH
+    srv.DB_PATH = old
+    try:
+        srv.init_db()       # creates the other tables; leaves events alone
+        srv.migrate()
+        srv.migrate()
+        with srv.db() as conn:
+            key = [r["name"] for r in sorted(conn.execute("PRAGMA table_info(events)"),
+                                             key=lambda r: r["pk"]) if r["pk"]]
+            n, srcs = conn.execute("SELECT COUNT(*), SUM(src) FROM events").fetchone()
+            idx = [r["name"] for r in conn.execute("PRAGMA index_list(events)")]
+        check("detail" in key, f"the key now includes detail ({key})")
+        check(n == 50 and srcs == 150, f"all 50 rows survived with their src ({n} rows, src sum {srcs})")
+        check("events_epoch" in idx, "the epoch index was recreated")
+        added = srv.store("door", [
+            {"epoch": 1794000999, "uptime": 999, "boot": 1, "type": "SENSOR_FAULT",
+             "detail": d, "rssi": -60, "src": 0} for d in (1, 6)])
+        check(added == 2, f"the rebuilt table takes the same-second pair ({added} stored)")
+    finally:
+        srv.DB_PATH = live
+
+
 def test_the_csv_export_keeps_the_src_column():
     # Ingest stores seven columns; the export writes six. src carries the
     # actuation flags (verified, failsafe), the manual-control source and an

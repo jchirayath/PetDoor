@@ -123,6 +123,18 @@ TEST(uncommanded_travel_needs_a_known_end_a_new_end_and_quiet) {
         "3 s across the wrap is still inside the settle window");
 }
 
+TEST(an_uncommanded_close_never_seizes_a_door_she_is_standing_at) {
+  // DOOR-2. Manual control does not expire, so seizing after a CLOSE with the
+  // collar present is the one wrong guess that can lock her out.
+  check(uncommandedTakesControl(1, false) && uncommandedTakesControl(1, true),
+        "an uncommanded OPEN always takes control: the worst case is held open");
+  check(uncommandedTakesControl(2, false), "an uncommanded CLOSE with her away takes control");
+  check(!uncommandedTakesControl(2, true),
+        "an uncommanded CLOSE with her at the door does NOT take control");
+  check(!uncommandedTakesControl(0, false) && !uncommandedTakesControl(0, true),
+        "mid-travel is not an end and decides nothing");
+}
+
 static Actuator::Result outcome(Actuator::Outcome o, DoorState t, bool gaveUp = false) {
   Actuator::Result r = {};
   r.outcome = o;

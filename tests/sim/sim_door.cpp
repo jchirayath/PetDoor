@@ -180,7 +180,11 @@ void SimDoor::updatePosition(uint32_t t) {
     if (uncommanded) {
       say("!! the door moved to %s and NOTHING commanded it", DoorController::stateName(seen));
       record(LOG_UNCOMMANDED, static_cast<uint8_t>(seen));
-      enterOverride(OVR_SRC_BY_HAND, t);
+      if (uncommandedTakesControl(seen, tracker.isPresent())) {
+        enterOverride(OVR_SRC_BY_HAND, t);
+      } else {
+        say("collar present: an uncommanded close does not take manual control");
+      }
       flushes_.push_back({t, "uncommanded"});
     } else {
       say("switch says %s — belief corrected", DoorController::stateName(seen));

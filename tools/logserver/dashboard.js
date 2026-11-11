@@ -100,7 +100,9 @@ function parseCsv(text){
   }
   return out;
 }
-const idOf=e=>e.boot+"|"+e.uptime+"|"+e.type+"|"+e.epoch;
+// detail is part of an event's identity: uptime is whole seconds, and two
+// faults of one kind in the same second are two events (server key, SRV-1).
+const idOf=e=>e.boot+"|"+e.uptime+"|"+e.type+"|"+e.detail+"|"+e.epoch;
 function merge(incoming){
   const seen=new Set(events.map(idOf));
   let added=0;
