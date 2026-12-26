@@ -399,6 +399,41 @@ def test_the_csv_export_keeps_the_src_column():
           f"the export carries the src column the door sent (header: {header})")
 
 
+def test_the_dashboard_installs_as_a_phone_app():
+    # The dashboard IS the mobile app (docs/WEB-DASHBOARD.md, "On your phone").
+    # Every piece of that is a file the server must serve under /assets/ with
+    # the right type, and a missing icon fails silently: the phone just offers
+    # no install, or installs a blank square.
+    c = http.client.HTTPConnection("127.0.0.1", PORT, timeout=10)
+    c.request("GET", "/assets/manifest.webmanifest")
+    r = c.getresponse()
+    ctype, body = r.getheader("Content-Type", ""), r.read()
+    c.close()
+    check(r.status == 200 and ctype.startswith("application/manifest+json"),
+          f"the manifest is served as a manifest (HTTP {r.status}, {ctype})")
+    try:
+        m = json.loads(body)
+    except ValueError:
+        m = {}
+    check(m.get("start_url") == "/dashboard" and m.get("display") == "standalone",
+          "it opens the dashboard full screen")
+    pngs = [i for i in m.get("icons", []) if i.get("type") == "image/png"]
+    check(any(i.get("sizes") == "512x512" and "maskable" in i.get("purpose", "") for i in pngs)
+          and any(i.get("sizes") == "192x192" for i in pngs),
+          "it names a 192px icon and a 512px maskable one, which Android needs to offer install")
+    for icon in pngs + [{"src": "/assets/app-icon-180.png"}]:
+        c = http.client.HTTPConnection("127.0.0.1", PORT, timeout=10)
+        c.request("GET", icon["src"])
+        r = c.getresponse()
+        data = r.read()
+        c.close()
+        check(r.status == 200 and data[:8] == b"\x89PNG\r\n\x1a\n",
+              f"{icon['src']} is served as a real PNG")
+    status, page = get("/dashboard")
+    check('rel="manifest"' in page and 'name="viewport"' in page,
+          "the dashboard links the manifest and has a viewport, or a phone renders it desktop-wide")
+
+
 def main():
     global CURRENT
     print("log server, end to end — real HTTP, real SMTP, the firmware's own signer")

@@ -635,6 +635,42 @@ those exact paths, never `/api/voice/*`, because the consent page,
 `/api/voice/timers`, which cancels voice timers from the Controls tab. Each
 public route carries its own credential. See [VOICE.md](VOICE.md).
 
+### On your phone, as an app
+
+There is no separate mobile app. The dashboard is one: open it on the phone,
+sign in, and use **Add to Home Screen** (Safari's share menu on an iPhone, or
+**Install app** in Chrome's menu on Android). It then opens full screen from its
+own PetDoor icon, straight to `/dashboard`, with the same tabs, controls and
+logs as the browser, because it *is* the same page. A change to the dashboard is
+a change to the app; there is nothing to rebuild or publish to a store.
+
+What makes that work, all under `/assets/` and therefore public, because a
+phone fetches the manifest without the sign-in cookie:
+
+| File | What it is |
+|---|---|
+| `manifest.webmanifest` | name, icons, `start_url: /dashboard`, standalone display |
+| `app-icon.svg` | the icon's source; the door mark inside the central 80%, so it survives a launcher's circular crop |
+| `app-icon-180.png`, `-192.png`, `-512.png` | rendered from the SVG: iOS home screen, Android, and the large/maskable size |
+
+Re-render the PNGs after editing the SVG:
+
+```bash
+cd tools/logserver/assets
+for s in 180 192 512; do rsvg-convert -w $s -h $s app-icon.svg -o app-icon-$s.png; done
+```
+
+**Deliberately no service worker, so no offline mode.** An offline copy of
+this page would show a door position that is no longer true and let you queue
+commands into nothing. When the phone cannot reach the server, the app says so
+the way the browser does, and that is the honest answer.
+
+Opened as an app, the site bar keeps only the mark and "Your door", the page
+keeps clear of the notch and the home indicator, and the page's own
+**Refresh** button gets a thumb-sized target, because an installed app has no
+reload button. The sample dashboard at `/demo` is not installable: an app made
+from it would open somebody's private door.
+
 ## Protecting the private routes
 
 The split is only worth anything if something enforces it. The server listens on

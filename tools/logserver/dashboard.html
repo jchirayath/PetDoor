@@ -1,4 +1,24 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<!-- Without a viewport tag a phone lays this page out 980px wide and shrinks
+     it, so none of dashboard.css's narrow-screen rules ever applied on the
+     device they were written for. viewport-fit=cover lets the installed app
+     run edge to edge; the safe-area padding in dashboard.css keeps it clear
+     of the notch and the home indicator. -->
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>PetDoor Dashboard</title>
+<!-- Installable: the manifest and icons make "Add to Home Screen" open this
+     page as its own app, full screen, with the PetDoor icon. Deliberately NO
+     service worker: an offline copy of a door's controls would show a stale
+     position and queue commands into nothing. See docs/WEB-DASHBOARD.md. -->
+<link rel="manifest" href="/assets/manifest.webmanifest">
+<meta name="theme-color" content="#0D3532">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="PetDoor">
+<link rel="apple-touch-icon" href="/assets/app-icon-180.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Condensed:wght@600&family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap">

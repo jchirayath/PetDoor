@@ -208,6 +208,11 @@ def build():
         "<title>PetDoor Dashboard &mdash; sample</title>", "title")
     rep('<link rel="stylesheet" href="/dashboard.css">',
         '<link rel="stylesheet" href="/demo.css">', "stylesheet link")
+    # The sample is not installable. The manifest's start_url is /dashboard, so
+    # "Add to Home Screen" on this public page would make an app that opens
+    # somebody's private door behind a sign-in, which is not what a visitor
+    # trying the sample meant.
+    rep('<link rel="manifest" href="/assets/manifest.webmanifest">\n', '', "manifest link")
     rep('<script src="/dashboard.js"></script>',
         '<script src="/demo.js"></script>', "script link")
     # Which page the site nav calls the current one moves from the private

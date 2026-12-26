@@ -338,3 +338,28 @@ tr.by-google td:first-child{box-shadow:inset 3px 0 0 var(--src-google)}
 .vk-command{color:var(--ink)}
 .vk-report{color:var(--src-alexa)}
 #voice tr.warn td{color:var(--fault)}
+
+/* --- the installed app (Add to Home Screen) ---
+   The manifest opens /dashboard full screen. viewport-fit=cover puts the page
+   under the status bar and the home indicator, so these insets hold the site
+   bar and the last card clear of both. env() is 0 in an ordinary browser tab,
+   so nothing moves there. */
+.sitebar{padding-top:env(safe-area-inset-top)}
+.sitebar-in,.wrap{padding-left:max(20px,env(safe-area-inset-left));
+  padding-right:max(20px,env(safe-area-inset-right))}
+.wrap{padding-bottom:calc(28px + env(safe-area-inset-bottom))}
+@media (display-mode: standalone){
+  /* Opened as an app, the project page's links are a way out of it, not a
+     way round it: keep the mark and "Your door", drop the brochure. */
+  .sitenav a:not([aria-current]){display:none}
+  /* No browser chrome means no reload button; the page's own Refresh is the
+     only one, so it is given a thumb-sized target. */
+  #refresh{min-height:44px;padding:10px 16px}
+}
+@media (max-width:560px){
+  /* Thumb-sized targets for the rest of the page too: the tabs and the
+     Settings rows' Apply were desktop-sized. */
+  .tabs button{min-height:44px}
+  .srow button{min-height:40px}
+  .srow input,.srow select{min-height:40px;font-size:16px}
+}

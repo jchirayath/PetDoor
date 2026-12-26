@@ -37,3 +37,4 @@ td.empty{padding:30px;text-align:center;color:var(--ink-3)}
 a{color:var(--in)}
 .bar{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:22px;font-size:13px}
 td.mono{white-space:nowrap}
+.scroll{overflow-x:auto;border-radius:9px}

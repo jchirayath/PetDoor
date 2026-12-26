@@ -1904,8 +1904,8 @@ PAGE = """<!doctype html><meta charset="utf-8"><title>PetDoor log</title>
 <div class="cards">{cards}</div>
 <div class="bar"><a href="/export.csv">Download all as CSV</a>
 <span class="dim">&mdash; for a spreadsheet, or the Door Log portal (docs/PORTAL.md)</span></div>
-<table><thead><tr><th>When (UTC)</th><th>Door</th><th>Event</th><th>Detail</th><th>Signal</th></tr></thead>
-<tbody>{rows}</tbody></table>
+<div class="scroll"><table><thead><tr><th>When (UTC)</th><th>Door</th><th>Event</th><th>Detail</th><th>Signal</th></tr></thead>
+<tbody>{rows}</tbody></table></div>
 </div>"""
 
 
@@ -2191,9 +2191,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
             name = os.path.basename(path[len("/assets/"):])
             root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets")
             full = os.path.join(root, name)
+            # .webmanifest and .png are the installable-app half: the manifest
+            # and its home-screen icons. Public for the same reason as the rest
+            # — a phone fetches the manifest without the sign-in cookie.
             types = {".css": "text/css; charset=utf-8",
                      ".js": "text/javascript; charset=utf-8",
-                     ".svg": "image/svg+xml"}
+                     ".svg": "image/svg+xml",
+                     ".webmanifest": "application/manifest+json",
+                     ".png": "image/png"}
             ext = os.path.splitext(name)[1].lower()
             if name and ext in types and os.path.isfile(full):
                 with open(full, "rb") as fh:
