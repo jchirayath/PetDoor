@@ -246,6 +246,14 @@ checked by `tests/server/test_voice.py`. That covers linking end to end over
 HTTP, every directive and intent, the timers, and the 404s with the feature
 off. Below is what a real account has and has not shown.
 
+**Seen on the reference deployment (2026-12-25):** the four platform routes
+pass the sign-in and answer from the app, the consent page stays behind it,
+and with `PETDOOR_VOICE` unset all of them are 404. Amazon's console accepted
+the Smart Home endpoint, account linking and the Custom model in one skill,
+and built the interaction model first time. The Lambda's code goes in most
+easily as a zip ("Upload from .zip"), because the web editor re-indents
+pasted Python.
+
 **Not yet seen on a real speaker:**
 
 - that "Alexa, open the pet door" reaches the ModeController's `Open`
