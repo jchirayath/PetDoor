@@ -547,8 +547,10 @@ well, and Alexa can set timers for them ("close in 30 minutes"). It is off
 unless `PETDOOR_VOICE=1`, and it adds four routes that must pass the sign-in
 because Amazon's and Google's servers have no session to present. They are
 `/oauth/authorize`, `/oauth/token`, `/api/voice/alexa` and `/api/voice/google`,
-and they are the only exception to "everything under `/api/` is private".
-Each carries its own credential. See [VOICE.md](VOICE.md).
+and they are the only exception to "everything under `/api/` is private": list
+those exact paths, never `/api/voice/*`, because the consent page,
+`/api/voice/link`, must stay behind the sign-in. Each carries its own
+credential. See [VOICE.md](VOICE.md).
 
 ## Protecting the private routes
 
