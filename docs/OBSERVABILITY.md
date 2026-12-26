@@ -95,6 +95,23 @@ remote verb cannot quietly become dashboard-only.
 | `FIX_GOT` / `FIX_LOST` | ✓ | — | ✓ | `present` | ! several a day |
 | *door goes silent* | n/a | n/a | n/a | n/a | ✓ server-side watchdog, 2 h, plus one recovery mail |
 
+### Produced by the server: voice
+
+These never reach the door's console, buzzer or event log, because the door
+cannot tell them from a dashboard button. The server's sinks are the
+dashboard's logs, the `voice_log` table, stderr and email.
+
+| Event | Controls log | Voice log | Events table | Email |
+|---|---|---|---|---|
+| a voice command queued | ✓ *From* column, by source | ✓ | ✓ *asked by …* on the door event it caused | ✓ as for a dashboard command, naming the assistant |
+| refused (offline, unknown token, not allowed) | — nothing was queued | ✓ in red | — | ! the speaker already said so |
+| timer set / cancelled | — | ✓ | — | ! the person who set it just heard it confirmed |
+| timer fires | ✓ as `Alexa timer` | ✓ | ✓ | ✓ as for any command |
+| timer dropped or refused at fire time | — | ✓ in red | — | ! routine, and the cause is in the log |
+| a question ("is it open?") | — | ✓ | — | ! |
+| link / unlink | — | ✓ | — | ✓ **always**: a link is a new way to open the door |
+| state report to Alexa | — | ✓ *told Alexa* | — | ! |
+
 ### Numbers that only ride in the status line
 
 No event, no buzzer — they are continuous, so they are state rather than news:

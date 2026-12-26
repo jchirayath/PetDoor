@@ -549,8 +549,9 @@ because Amazon's and Google's servers have no session to present. They are
 `/oauth/authorize`, `/oauth/token`, `/api/voice/alexa` and `/api/voice/google`,
 and they are the only exception to "everything under `/api/` is private": list
 those exact paths, never `/api/voice/*`, because the consent page,
-`/api/voice/link`, must stay behind the sign-in. Each carries its own
-credential. See [VOICE.md](VOICE.md).
+`/api/voice/link`, must stay behind the sign-in, and so must
+`/api/voice/timers`, which cancels voice timers from the Controls tab. Each
+public route carries its own credential. See [VOICE.md](VOICE.md).
 
 ## Protecting the private routes
 

@@ -66,12 +66,30 @@ def check(cond, what):
 
 def reset():
     with srv.db() as conn:
-        for t in ("commands", "timers", "voice_links", "voice_tokens", "devices"):
+        for t in ("commands", "timers", "voice_links", "voice_tokens", "devices",
+                  "voice_log"):
             conn.execute(f"DELETE FROM {t}")
         conn.execute("INSERT INTO devices(device,last_seen,status) VALUES(?,?,?)",
                      ("backdoor", int(time.time()),
                       "rssi=-60 present=0 door=CLOSED locked=0 ovr=0 mute=0"))
     os.environ["PETDOOR_VOICE_USERS"] = "jacob@example.org,a@x"
+
+
+def sources():
+    with srv.db() as conn:
+        return [(r["command"], r["source"], r["who"]) for r in conn.execute(
+            "SELECT command,source,who FROM commands ORDER BY id")]
+
+
+def activity(kind=None):
+    rows = list(reversed(V.recent_activity(500)))
+    return [(r["platform"], r["kind"], r["detail"], bool(r["ok"])) for r in rows
+            if kind is None or r["kind"] == kind]
+
+
+def offline(hours=3):
+    with srv.db() as conn:
+        conn.execute("UPDATE devices SET last_seen=?", (int(time.time()) - hours * 3600,))
 
 
 def queued():
@@ -429,6 +447,28 @@ def test_http():
     st, _, _ = req("POST", "/api/voice/google", "{}", {"Authorization": "Bearer forged"})
     check(st == 401, "Google with a forged token is 401")
 
+    ev = json.loads(req("GET", "/api/events")[2])
+    check(any(c.get("source") == "alexa" for c in ev["pending"]),
+          "/api/events says which commands Alexa queued")
+    check(ev["voice_on"] and any(a["kind"] == "command" for a in ev["voice"]),
+          "and carries the voice activity log")
+    tid = ev["timers"][0]["id"]
+    ctl = {"Content-Type": "application/json", "Host": "door.example",
+           "X-Auth-Request-Email": "jacob@example.org"}
+    st, _, _ = req("POST", "/api/voice/timers", json.dumps({"cancel": tid}), ctl)
+    check(st == 403, "cancelling a timer needs the dashboard's control header")
+    st, _, body = req("POST", "/api/voice/timers", json.dumps({"cancel": tid}),
+                      dict(ctl, **{"X-PetDoor-Control": "1",
+                                   "Origin": "https://evil.example"}))
+    check(st == 403, "and refuses another site")
+    st, _, body = req("POST", "/api/voice/timers", json.dumps({"cancel": tid}),
+                      dict(ctl, **{"X-PetDoor-Control": "1"}))
+    check(st == 200 and json.loads(body)["cancelled"] == 1
+          and json.loads(body)["timers"] == [], "the dashboard can cancel a voice timer")
+    last = activity("timer")[-1]
+    check(last[0] == "dashboard" and "cancelled 1 timer" in last[2],
+          "and that is logged as the dashboard's doing")
+
     os.environ["PETDOOR_VOICE"] = ""
     for m, p in (("GET", "/oauth/authorize"), ("GET", "/api/voice/link"),
                  ("POST", "/oauth/token"), ("POST", "/api/voice/alexa"),
@@ -438,6 +478,184 @@ def test_http():
     os.environ["PETDOOR_VOICE"] = "1"
     s.shutdown()
 
+
+
+# ------------------------------------------------------------------ logged, and told apart
+def test_sources_and_log():
+    reset()
+    tok = link()["access_token"]
+    check([a[:2] for a in activity("link")] == [("alexa", "link")], "a new link is logged")
+    V.alexa(directive("Alexa.ModeController", "SetMode", tok, {"mode": V.MODE_OPEN},
+                      instance=V.MODE_INSTANCE))
+    check(sources() == [("door open", "alexa", "jacob@example.org")],
+          "a Smart Home command is stored as Alexa's, with who asked")
+    V.ask(custom("CloseIntent", tok))
+    check(sources()[-1] == ("door close", "alexa-skill", "jacob@example.org"),
+          "a skill command is stored as the skill's, not as plain Alexa")
+    gtok = link("google")["access_token"]
+    V.google({"requestId": "r", "inputs": [{"intent": "action.devices.EXECUTE", "payload": {
+        "commands": [{"devices": [{"id": "petdoor"}], "execution": [
+            {"command": "action.devices.commands.OpenClose",
+             "params": {"openPercent": 100}}]}]}}]}, V.resolve(gtok, "google")[0])
+    check(sources()[-1][1] == "google", "a Google command is stored as Google's")
+
+    now = int(time.time())
+    V.ask(custom("AutoIntent", tok, delay="PT5M"), now)
+    V.fire_due(now + 301)
+    check(sources()[-1] == ("door auto", "alexa-timer", "jacob@example.org"),
+          "a timer firing is stored as a timer, not as a voice")
+
+    ok, _ = srv.queue_command("backdoor", "door close", "dashboard", "jacob@example.org")
+    with srv.db() as conn:
+        conn.execute("INSERT INTO commands(device,command,queued) VALUES('backdoor','scan',1)")
+    check(ok and sources()[-2][1] == "dashboard" and sources()[-1][1] is None,
+          "the dashboard says so too, and an old row reads as not recorded")
+
+    kinds = {(a[0], a[1]) for a in activity()}
+    for want in (("alexa", "command"), ("alexa-skill", "command"), ("google", "command"),
+                 ("alexa-skill", "timer"), ("alexa-timer", "command"), ("google", "link")):
+        check(want in kinds, f"the activity log has {want[0]} {want[1]}")
+    V.alexa(directive("Alexa", "ReportState", tok))
+    V.ask(custom("StatusIntent", tok))
+    check(("alexa", "query") in {(a[0], a[1]) for a in activity()}
+          and ("alexa-skill", "query") in {(a[0], a[1]) for a in activity()},
+          "questions are logged, apart from commands")
+    V.alexa(directive("Alexa.ModeController", "SetMode", "forged", {"mode": V.MODE_OPEN}))
+    bad = activity("refused")[-1]
+    check(bad[0] == "server" and not bad[3], "a forged token is logged as a refusal")
+    mails = []
+    srv.NOTIFY_TO, old_send = "owner@example.org", srv.send_notification
+    srv.send_notification = lambda subject, **k: (mails.append(subject), (True, "ok"))[1]
+    link("alexa")
+    V.revoke(V.resolve(gtok, "google")[0]["id"], "unlinked in the Google Home app")
+    srv.NOTIFY_TO, srv.send_notification = "", old_send
+    check(len(mails) == 2 and "can now open" in mails[0] and "unlinked" in mails[1],
+          "linking and unlinking are both mailed")
+    check("unlinked in the Google Home app" in activity("link")[-1][2], "an unlink says why")
+
+
+def test_offline():
+    reset()
+    tok = link()["access_token"]
+    offline()
+    r = V.alexa(directive("Alexa.ModeController", "SetMode", tok, {"mode": V.MODE_OPEN},
+                          instance=V.MODE_INSTANCE))
+    check(r["event"]["payload"].get("type") == "ENDPOINT_UNREACHABLE",
+          "an offline door is unreachable to Alexa, which says so aloud")
+    check(queued() == [], "and nothing waits to come true when it returns")
+    text = speech(V.ask(custom("OpenIntent", tok)))
+    check("not sent" in text and "3 hours" in text and queued() == [],
+          "the skill says how long the door has been away and that nothing was sent")
+    gtok = link("google")["access_token"]
+    g = V.google({"requestId": "r", "inputs": [{"intent": "action.devices.EXECUTE", "payload": {
+        "commands": [{"devices": [{"id": "petdoor"}], "execution": [
+            {"command": "action.devices.commands.OpenClose",
+             "params": {"openPercent": 0}}]}]}}]}, V.resolve(gtok, "google")[0])
+    check(g["payload"]["commands"][0]["errorCode"] == "deviceOffline" and queued() == [],
+          "Google is told the door is offline")
+    now = int(time.time())
+    text = speech(V.ask(custom("CloseIntent", tok, delay="PT10M"), now))
+    check("will close" in text and "still away" in text,
+          "a timer can still be set, with a warning")
+    V.fire_due(now + 601)
+    with srv.db() as conn:
+        res = conn.execute("SELECT result FROM timers").fetchone()["result"]
+    check(res.startswith("refused") and queued() == [],
+          "and when it falls due on a door still offline, it is refused, not queued")
+    refused = [a for a in activity("refused") if not a[3]]
+    check(len(refused) >= 4, "every one of those refusals is in the activity log")
+
+
+def test_change_reports():
+    reset()
+    sent = []
+
+    def fake(url, body, headers):
+        sent.append((url, body, headers))
+        if url == V.LWA_TOKEN_URL:
+            form = urllib.parse.parse_qs(body.decode())
+            if form.get("code") == ["bad"]:
+                return 400, {"error": "invalid_grant"}
+            return 200, {"access_token": "amz-access", "refresh_token": "amz-refresh",
+                         "expires_in": 3600}
+        return fake.gateway, {}
+    fake.gateway = 202
+    V.HTTP_POST = fake
+    V.REPORT_ASYNC = False
+
+    tok = link()["access_token"]
+    check(V.on_upload("backdoor", "door=CLOSED", int(time.time()), "door=OPEN") is False,
+          "with no event credentials, nothing is reported")
+    eps = V.alexa(directive("Alexa.Discovery", "Discover", tok))["event"]["payload"]["endpoints"]
+    mode = [c for c in eps[0]["capabilities"] if c["interface"] == "Alexa.ModeController"][0]
+    check(mode["properties"]["proactivelyReported"] is False,
+          "and the door does not claim to report")
+
+    os.environ["PETDOOR_ALEXA_EVENTS_CLIENT_ID"] = "amzn1.application-oa2-client.x"
+    os.environ["PETDOOR_ALEXA_EVENTS_CLIENT_SECRET"] = "evt-secret"
+    eps = V.alexa(directive("Alexa.Discovery", "Discover", tok))["event"]["payload"]["endpoints"]
+    mode = [c for c in eps[0]["capabilities"] if c["interface"] == "Alexa.ModeController"][0]
+    check(mode["properties"]["proactivelyReported"] is True, "with them, it does")
+
+    r = V.alexa(directive("Alexa.Authorization", "AcceptGrant", tok,
+                          {"grant": {"type": "OAuth2.AuthorizationCode", "code": "bad"},
+                           "grantee": {"type": "BearerToken", "token": tok}}))
+    check(r["event"]["payload"].get("type") == "ACCEPT_GRANT_FAILED",
+          "a grant Amazon will not honour fails the link, visibly")
+    r = V.alexa(directive("Alexa.Authorization", "AcceptGrant", tok,
+                          {"grant": {"type": "OAuth2.AuthorizationCode", "code": "good"},
+                           "grantee": {"type": "BearerToken", "token": tok}}))
+    check(r["event"]["header"]["name"] == "AcceptGrant.Response", "a good grant is accepted")
+    with srv.db() as conn:
+        row = conn.execute("SELECT evt_refresh FROM voice_links").fetchone()
+    check(row["evt_refresh"] == "amz-refresh", "and Amazon's refresh token is kept")
+
+    sent.clear()
+    now = int(time.time())
+    check(V.on_upload("backdoor", "door=CLOSED", now - 60, "door=CLOSED", now) is False
+          and not sent, "an upload that changes nothing reports nothing")
+    V.alexa(directive("Alexa.ModeController", "SetMode", tok, {"mode": V.MODE_OPEN},
+                      instance=V.MODE_INSTANCE))
+    with srv.db() as conn:
+        conn.execute("UPDATE commands SET delivered=?", (now - 30,))
+    V.on_upload("backdoor", "door=CLOSED", now - 60, "door=OPEN", now)
+    gw = [x for x in sent if x[0] == V.EVENTS_URL]
+    check(len(gw) == 1, "a move is reported once")
+    ev = json.loads(gw[0][1])["event"]
+    prop = ev["payload"]["change"]["properties"][0]
+    check(ev["header"]["name"] == "ChangeReport" and prop["value"] == V.MODE_OPEN
+          and ev["endpoint"]["scope"]["token"] == "amz-access"
+          and gw[0][2]["Authorization"] == "Bearer amz-access",
+          "as a ChangeReport, with Amazon's token, not ours")
+    check(ev["payload"]["change"]["cause"]["type"] == "VOICE_INTERACTION",
+          "a move that follows a voice command is a voice interaction")
+    sent.clear()
+    with srv.db() as conn:
+        conn.execute("DELETE FROM commands")
+    V.on_upload("backdoor", "door=OPEN", now - 60, "door=CLOSED", now)
+    ev = json.loads([x for x in sent if x[0] == V.EVENTS_URL][0][1])["event"]
+    check(ev["payload"]["change"]["cause"]["type"] == "PHYSICAL_INTERACTION",
+          "a move nobody asked for is physical: the collar, or a hand")
+    sent.clear()
+    V.on_upload("backdoor", "door=CLOSED", now - 7200, "door=CLOSED", now)
+    ev = json.loads([x for x in sent if x[0] == V.EVENTS_URL][0][1])["event"]
+    check(ev["payload"]["change"]["properties"][0]["name"] == "connectivity",
+          "a door back from offline reports its connectivity")
+    check(V.on_upload("frontdoor", "door=CLOSED", now - 60, "door=OPEN", now) is False,
+          "another door's move is not this endpoint's")
+    reports = activity("report")
+    check(len(reports) == 3 and all(a[3] for a in reports), "each report is logged")
+
+    fake.gateway = 403
+    V.on_upload("backdoor", "door=CLOSED", now - 60, "door=OPEN", now)
+    with srv.db() as conn:
+        row = conn.execute("SELECT evt_refresh FROM voice_links").fetchone()
+    check(row["evt_refresh"] is None and not activity("report")[-1][3],
+          "a skill disabled in the app stops the reports, and the refusal is logged")
+    del os.environ["PETDOOR_ALEXA_EVENTS_CLIENT_ID"]
+    del os.environ["PETDOOR_ALEXA_EVENTS_CLIENT_SECRET"]
+    V.HTTP_POST = V._https_post
+    check(V._https_post("http://x.example", b"", {})[0] == 0, "plain http is never sent")
 
 # ------------------------------------------------------------------ the Lambda
 def test_lambda():
@@ -456,7 +674,7 @@ def test_lambda():
 
 
 for t in (test_oauth, test_alexa_smart_home, test_custom_and_timers, test_google,
-          test_http, test_lambda):
+          test_http, test_sources_and_log, test_offline, test_change_reports, test_lambda):
     t()
 
 print(f"voice: {CHECKS - FAILS}/{CHECKS} checks passed")

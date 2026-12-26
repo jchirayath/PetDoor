@@ -867,7 +867,13 @@ def notify_command(device, command, who, source):
         sys.stderr.write(f"  NOTIFY FAILED for {command!r}: {why}\n")
 
 
-def queue_command(device, command):
+# What `commands.source` may hold. Anything else is stored as given and shown
+# raw, so a new caller is visible rather than silently relabelled.
+COMMAND_SOURCES = ("dashboard", "cli", "alexa", "alexa-skill", "alexa-timer",
+                   "google")
+
+
+def queue_command(device, command, source=None, who=None):
     """Queue one command line. Returns (ok, message)."""
     command = command.strip()
     if not command:
@@ -879,8 +885,9 @@ def queue_command(device, command):
     if verb not in VALID_VERBS:
         return False, f"unknown command '{verb}'; known: {', '.join(VALID_VERBS)}"
     with db() as conn:
-        conn.execute("INSERT INTO commands(device,command,queued) VALUES(?,?,?)",
-                     (device, command, int(time.time())))
+        conn.execute("INSERT INTO commands(device,command,queued,source,who) "
+                     "VALUES(?,?,?,?,?)",
+                     (device, command, int(time.time()), source, (who or None)))
     return True, f"queued for {device}: {command}"
 
 
@@ -929,6 +936,13 @@ def migrate():
         # Rows uploaded before the door sent a seventh CSV column keep
         # src = 0, which reads as "not reported" rather than an address.
         _ensure_column(conn, "events", "src", "INTEGER NOT NULL DEFAULT 0")
+        # Where a queued command came from, and who sent it. The door cannot
+        # tell a dashboard button from a spoken "Alexa, close the pet door":
+        # both arrive as the same line in the same reply. Only this server
+        # knows the difference, so it records it at the moment of queueing.
+        # NULL on rows from before this column, read as "not recorded".
+        _ensure_column(conn, "commands", "source", "TEXT")
+        _ensure_column(conn, "commands", "who", "TEXT")
 
 
 def get_key():
@@ -1951,14 +1965,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 # the daily rhythm means something different if you changed the
                 # exit threshold that morning.
                 cmds = conn.execute(
-                    "SELECT device,command,queued,delivered,ack FROM commands "
+                    "SELECT device,command,queued,delivered,ack,source,who FROM commands "
                     "WHERE delivered IS NOT NULL ORDER BY delivered DESC LIMIT 60"
                 ).fetchall()
                 # Still waiting for the door to call in. The control panel shows
                 # these so a button press does not simply vanish for five
                 # minutes with nothing to show it was registered.
                 pend = conn.execute(
-                    "SELECT device,command,queued FROM commands "
+                    "SELECT device,command,queued,source,who FROM commands "
                     "WHERE delivered IS NULL ORDER BY id"
                 ).fetchall()
                 fw = conn.execute(
@@ -1973,6 +1987,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
                                                # Voice timers not yet fired, so a
                                                # page can show what is coming.
                                                "timers": voice.all_pending_timers(),
+                                               # What Alexa and Google asked,
+                                               # were told and were refused.
+                                               "voice": voice.recent_activity(),
+                                               "voice_on": voice.enabled(),
                                                "control": bool(ALLOW_WEB_CONTROL)}),
                               "application/json; charset=utf-8")
         if path.startswith("/table"):
@@ -2087,18 +2105,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self._json(200, {"ok": True, "queued": False,
                                     "message": f"already waiting for {device}"})
 
-        ok, msg = queue_command(device, command)
+        # Caddy strips any client-supplied identity headers BEFORE
+        # authenticating and then sets these from oauth2-proxy's response,
+        # so they are the proxy's word rather than the caller's. Anything
+        # reaching this port without going through Caddy could forge them —
+        # which is the same trust boundary the whole private half rests on.
+        who = (self.headers.get("X-Auth-Request-Email")
+               or self.headers.get("X-Auth-Request-User") or "")
+        ok, msg = queue_command(device, command, "dashboard", who)
         # Logged whether or not it was accepted: this is the audit trail for a
         # door that can now be opened from a browser.
         self.log_message("CONTROL from %s: %s -> %s", self.client_address[0], command, msg)
         if ok:
-            # Caddy strips any client-supplied identity headers BEFORE
-            # authenticating and then sets these from oauth2-proxy's response,
-            # so they are the proxy's word rather than the caller's. Anything
-            # reaching this port without going through Caddy could forge them —
-            # which is the same trust boundary the whole private half rests on.
-            who = (self.headers.get("X-Auth-Request-Email")
-                   or self.headers.get("X-Auth-Request-User") or "")
             notify_command(device, command, who, f"the dashboard ({self.client_address[0]})")
         return self._json(200 if ok else 400, {"ok": ok, "queued": ok, "message": msg})
 
@@ -2183,6 +2201,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         # whatever last hop connected — behind a reverse proxy that is the
         # proxy, which is no use for pushing an update to.
         door_ip = self.headers.get("X-PetDoor-IP") or self.client_address[0]
+        with db() as conn:
+            before = conn.execute("SELECT status,last_seen FROM devices WHERE device=?",
+                                  (device,)).fetchone()
         note_device(device, version, build, boots, door_ip,
                     (self.headers.get("X-PetDoor-Git") or "")[:40] or None)
         with db() as conn:
@@ -2197,6 +2218,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
         # What the door made of whatever we sent it last time.
         record_ack(device, self.headers.get("X-PetDoor-Ack"))
+        # Tell the assistants if the door moved or came back. Never allowed to
+        # fail an upload: the door's own channel matters more than Alexa's.
+        try:
+            voice.on_upload(device, before["status"] if before else None,
+                            before["last_seen"] if before else None,
+                            self.headers.get("X-PetDoor-Status"))
+        except Exception as exc:                        # noqa: BLE001
+            sys.stderr.write(f"  voice report error (continuing): {exc}\n")
 
         # ------------------------------------------------------------------
         # The reply is the only channel we have to a door behind NAT: it calls
@@ -2374,7 +2403,8 @@ def main():
 
         if args.queue:
             cmd = " ".join(args.queue)
-            ok, msg = queue_command(target, cmd)
+            ok, msg = queue_command(target, cmd, "cli",
+                                    os.environ.get("USER") or None)
             print(msg)
             if not ok:
                 raise SystemExit(1)
@@ -2436,7 +2466,7 @@ def main():
         if args.commands:
             with db() as conn:
                 rows = list(conn.execute(
-                    "SELECT id,device,command,queued,delivered,ack FROM commands "
+                    "SELECT id,device,command,queued,delivered,ack,source,who FROM commands "
                     "ORDER BY id DESC LIMIT 30"))
             if not rows:
                 print("no commands queued or sent")
@@ -2448,7 +2478,9 @@ def main():
                     state = "delivered, awaiting the next upload for the result"
                 else:
                     state = "QUEUED — waiting for the door to call in"
-                print(f"  #{r['id']:<4} {when}  {r['device']:<14} {r['command']:<34} {state}")
+                frm = (r["source"] or "?") + (f" {r['who']}" if r["who"] else "")
+                print(f"  #{r['id']:<4} {when}  {r['device']:<14} {r['command']:<34} "
+                      f"[{frm}]  {state}")
         raise SystemExit(0)
 
     if args.show_key:

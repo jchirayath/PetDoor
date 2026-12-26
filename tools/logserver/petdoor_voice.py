@@ -71,7 +71,9 @@ import secrets
 import sys
 import threading
 import time
+import urllib.error
 import urllib.parse
+import urllib.request
 import uuid
 
 _S = None            # the server module, bound at start (see bind())
@@ -120,6 +122,20 @@ def init_tables():
             result    TEXT
         );
         CREATE INDEX IF NOT EXISTS timers_due ON timers(due);
+        -- Everything Alexa and Google asked for, were told, or were refused,
+        -- so a voice action is never just a line in a container's stderr.
+        -- The door cannot tell a spoken command from a dashboard button, so
+        -- this is the only place the difference exists. Pruned to VOICE_LOG_KEEP.
+        CREATE TABLE IF NOT EXISTS voice_log (
+            id       INTEGER PRIMARY KEY AUTOINCREMENT,
+            at       INTEGER NOT NULL,
+            platform TEXT NOT NULL,
+            kind     TEXT NOT NULL,
+            who      TEXT,
+            detail   TEXT NOT NULL,
+            ok       INTEGER NOT NULL DEFAULT 1
+        );
+        CREATE INDEX IF NOT EXISTS voice_log_at ON voice_log(at);
         """)
         # The link that set each timer. A timer is that LINK's authority, not
         # merely its person's: revoking a compromised Alexa link must take its
@@ -127,6 +143,16 @@ def init_tables():
         cols = [r[1] for r in conn.execute("PRAGMA table_info(timers)")]
         if "link" not in cols:
             conn.execute("ALTER TABLE timers ADD COLUMN link TEXT")
+        # Amazon's tokens for sending this person's Alexa a ChangeReport when
+        # the door moves. Only ever filled by an AcceptGrant, and only when
+        # PETDOOR_ALEXA_EVENTS_CLIENT_ID is set. These are Amazon's credentials
+        # to Amazon's API, not ours, so they are stored as given: a digest
+        # could not be sent back.
+        cols = [r[1] for r in conn.execute("PRAGMA table_info(voice_links)")]
+        for col, kind in (("evt_refresh", "TEXT"), ("evt_access", "TEXT"),
+                          ("evt_exp", "INTEGER")):
+            if col not in cols:
+                conn.execute(f"ALTER TABLE voice_links ADD COLUMN {col} {kind}")
 
 
 # ------------------------------------------------------------------ settings
@@ -237,6 +263,51 @@ def _log(msg):
     sys.stderr.write(f"{time.strftime('%d/%b/%Y %H:%M:%S')}  VOICE {msg}\n")
 
 
+# Where a voice action came from. Stored in commands.source and
+# voice_log.platform, and the dashboard colours each one differently.
+#   alexa        the Smart Home half: "Alexa, close the pet door", the Alexa
+#                app's device tile, or an Alexa routine. Amazon does not say
+#                which, so neither can we.
+#   alexa-skill  the custom half: "Alexa, ask Pet Door to ..."
+#   alexa-timer  a timer set through the skill, firing
+#   google       Google Home
+#   dashboard    a person on the dashboard, acting on voice timers
+#   server       the server itself, about the voice side (unknown token, ...)
+SOURCES = {"alexa": "Alexa", "alexa-skill": "the Pet Door skill on Alexa",
+           "alexa-timer": "a timer set through Alexa", "google": "Google Home",
+           "dashboard": "the dashboard", "server": "the server"}
+VOICE_LOG_KEEP = 5000
+
+
+def record(platform, kind, detail, who=None, ok=True, now=None):
+    """One line in the voice activity log, and the same line on stderr.
+
+    `kind` is one of: command, timer, query, link, report, refused."""
+    now = int(now or time.time())
+    _log(f"[{platform}] {kind}{'' if ok else ' (FAILED)'}: {detail}"
+         + (f" ({who})" if who else ""))
+    try:
+        with _S.db() as conn:
+            cur = conn.execute("INSERT INTO voice_log(at,platform,kind,who,detail,ok) "
+                               "VALUES(?,?,?,?,?,?)",
+                               (now, platform, kind, who, str(detail)[:300], 1 if ok else 0))
+            if cur.lastrowid and cur.lastrowid % 100 == 0:
+                conn.execute("DELETE FROM voice_log WHERE id <= ?",
+                             (cur.lastrowid - VOICE_LOG_KEEP,))
+    except Exception as exc:                            # noqa: BLE001
+        # The log must never be the reason a door does not open.
+        _log(f"could not record that: {exc}")
+
+
+def recent_activity(limit=80):
+    if _S is None:
+        return []
+    with _S.db() as conn:
+        return [dict(r) for r in conn.execute(
+            "SELECT id,at,platform,kind,who,detail,ok FROM voice_log "
+            "ORDER BY id DESC LIMIT ?", (int(limit),))]
+
+
 # ------------------------------------------------------------------ the door
 ACTIONS = {"open": "door open", "close": "door close", "auto": "door auto"}
 
@@ -278,18 +349,38 @@ def door_state(now=None):
             "pending": pend}
 
 
-def act(action, who, via, now=None):
+def offline_message(st):
+    return (f"the door has not checked in for {spoken_delay(st.get('age_s') or 0)}, "
+            "so nothing was sent")
+
+
+def act(action, who, source, now=None):
     """Queue `door open|close|auto` for the door. Returns (ok, message).
+
+    `source` is a key of SOURCES; it is stored with the command, so the
+    dashboard can show that Alexa asked rather than a button.
 
     An undelivered command in the OTHER direction is withdrawn first: "open",
     then "no, close it" is one intent, the second, and sending both would drive
-    the door twice for nothing."""
+    the door twice for nothing.
+
+    Refused outright while the door is offline. A queued command waits for the
+    door's next upload, however far away that is, and "Alexa, open the pet
+    door" must not quietly come true three days later when the WiFi returns.
+    The dashboard still queues for an offline door; it shows the queue, and a
+    voice gives no such view."""
     cmd = ACTIONS.get(action)
     if cmd is None:
         return False, f"'{action}' is not something a voice can ask"
     dev = target_device()
     if dev is None:
+        record(source, "refused", f"{cmd}: no door is known", who, False, now)
         return False, "no door, or more than one, so set PETDOOR_VOICE_DEVICE"
+    st = door_state(now)
+    if not st.get("online"):
+        why = offline_message(st)
+        record(source, "refused", f"{cmd}: {why}", who, False, now)
+        return False, why
     with _S.db() as conn:
         dropped = conn.execute(
             "DELETE FROM commands WHERE device=? AND delivered IS NULL "
@@ -298,13 +389,14 @@ def act(action, who, via, now=None):
         dup = conn.execute("SELECT id FROM commands WHERE device=? AND command=? "
                            "AND delivered IS NULL", (dev, cmd)).fetchone()
     if dup:
-        _log(f"{via} for {who}: {cmd} already waiting for {dev}")
+        record(source, "command", f"{cmd}: already waiting for {dev}", who, True, now)
         return True, "already waiting"
-    ok, msg = _S.queue_command(dev, cmd)
-    _log(f"{via} for {who}: {cmd} -> {msg}"
-         + (f" (withdrew {dropped} opposite)" if dropped else ""))
+    ok, msg = _S.queue_command(dev, cmd, source, who)
+    record(source, "command" if ok else "refused",
+           f"{cmd} -> {msg}" + (f" (withdrew {dropped} undelivered opposite)"
+                                if dropped else ""), who, ok, now)
     if ok:
-        _S.notify_command(dev, cmd, who, via)
+        _S.notify_command(dev, cmd, who, SOURCES.get(source, source))
     return ok, msg
 
 
@@ -335,8 +427,9 @@ def add_timer(action, due, who, via, now=None, link_id=None):
             return False, f"there are already {n} timers waiting"
         conn.execute("INSERT INTO timers(device,action,due,created,who,via,link) "
                      "VALUES(?,?,?,?,?,?,?)", (dev, action, int(due), now, who, via, link_id))
-    _log(f"{via} for {who}: {ACTIONS[action]} scheduled for "
-         f"{dt.datetime.fromtimestamp(due, tz()).isoformat(timespec='minutes')}")
+    record("alexa-skill" if via == "Alexa" else "server", "timer",
+           f"{ACTIONS[action]} scheduled for "
+           f"{dt.datetime.fromtimestamp(due, tz()).strftime('%a %d %b %H:%M')}", who, True, now)
     return True, "scheduled"
 
 
@@ -355,14 +448,20 @@ def all_pending_timers():
             "AND cancelled IS NULL ORDER BY due")]
 
 
-def cancel_timers(who, now=None):
+def cancel_timers(who, now=None, platform="alexa-skill", timer_id=None):
+    """Cancel every waiting timer, or one. Returns how many were cancelled."""
     now = int(now or time.time())
     dev = target_device()
+    sql = ("UPDATE timers SET cancelled=?, result=? WHERE device=? "
+           "AND fired IS NULL AND cancelled IS NULL")
+    args = [now, f"cancelled by {who} from {SOURCES.get(platform, platform)}", dev]
+    if timer_id is not None:
+        sql += " AND id=?"
+        args.append(int(timer_id))
     with _S.db() as conn:
-        n = conn.execute("UPDATE timers SET cancelled=?, result=? WHERE device=? "
-                         "AND fired IS NULL AND cancelled IS NULL",
-                         (now, f"cancelled by {who}", dev)).rowcount
-    _log(f"{who}: cancelled {n} timer(s)")
+        n = conn.execute(sql, args).rowcount
+    record(platform, "timer", f"cancelled {n} timer{'' if n == 1 else 's'}"
+           + (f" (#{timer_id})" if timer_id is not None else ""), who, True, now)
     return n
 
 
@@ -383,12 +482,16 @@ def fire_due(now=None):
             continue
         if now - t["due"] > TIMER_LATE_S:
             result = f"dropped: {(now - t['due']) // 60} min late"
+            record("alexa-timer", "refused", f"{ACTIONS[t['action']]}: {result}",
+                   t["who"], False, now)
         elif not may_still_act(t["who"], t.get("link"), now):
             # Asked again when it falls due, not only when it was set: a timer
             # must not outlive the standing of the person who set it.
             result = "refused: its owner is no longer allowed or no longer linked"
+            record("alexa-timer", "refused", f"{ACTIONS[t['action']]}: {result}",
+                   t["who"], False, now)
         else:
-            ok, msg = act(t["action"], t["who"], f"a timer set through {t['via']}", now)
+            ok, msg = act(t["action"], t["who"], "alexa-timer", now)
             result = msg if ok else f"refused: {msg}"
         with _S.db() as conn:
             conn.execute("UPDATE timers SET result=? WHERE id=?", (result, t["id"]))
@@ -623,7 +726,11 @@ def exchange(form, basic=None, now=None):
                          "VALUES(?,?,?,?,?,?)", (lid, rec["who"], client, int(now),
                                                  _digest(refresh), secrets.token_hex(16)))
             access = _issue_access(conn, lid, now)
-        _log(f"{CLIENTS[client]} linked for {rec['who']} (link {lid})")
+        record("alexa" if client == "alexa" else "google", "link",
+               f"{CLIENTS[client]} linked (link {lid})", rec["who"], True, now)
+        mail_link(f"{CLIENTS[client]} can now open and close your pet door", rec["who"], lid,
+                  "Somebody approved this on the consent page. From now on, a voice on "
+                  "that account can open and close the door, and set timers to.")
         return 200, {"token_type": "Bearer", "access_token": access,
                      "expires_in": ACCESS_TTL_S, "refresh_token": refresh}
     if grant == "refresh_token":
@@ -657,8 +764,10 @@ def resolve(token, client, now=None):
     return dict(row), None
 
 
-def revoke(link_id):
+def revoke(link_id, why="revoked"):
     with _S.db() as conn:
+        row = conn.execute("SELECT who,client FROM voice_links WHERE id=?",
+                           (link_id,)).fetchone()
         conn.execute("DELETE FROM voice_tokens WHERE link=?", (link_id,))
         n = conn.execute("DELETE FROM voice_links WHERE id=?", (link_id,)).rowcount
         # The link's timers go with it, whatever other links the person has.
@@ -668,8 +777,33 @@ def revoke(link_id):
                      "fired IS NULL AND cancelled IS NULL",
                      (int(time.time()), "cancelled: link revoked", link_id))
     if n:
-        _log(f"link {link_id} revoked")
+        mail_link(f"{CLIENTS.get(row['client'], row['client'])} was unlinked from your "
+                  "pet door", row["who"], link_id,
+                  f"The link was ended: {why}. Its timers were cancelled with it.")
+        record("alexa" if row["client"] == "alexa" else "google", "link",
+               f"{CLIENTS.get(row['client'], row['client'])} unlinked: {why} "
+               f"(link {link_id})", row["who"], True)
     return bool(n)
+
+
+def mail_link(title, who, link_id, lede):
+    """A link is a new way to open the door, so it is news, today: mailed.
+
+    Unlinking too, so a link ended by somebody else is not a silent loss."""
+    if not getattr(_S, "NOTIFY_TO", ""):
+        return
+    try:
+        ok, why = _S.send_notification(
+            title, title=title, lede=lede,
+            rows=[("account", who), ("link", link_id),
+                  ("when", dt.datetime.now(tz()).strftime("%Y-%m-%d %H:%M %Z"))],
+            note="If this was not you: petdoor-logserver.py --voice-revoke "
+                 f"{link_id}, and take the address off PETDOOR_VOICE_USERS.",
+            accent="door")
+        if not ok:
+            _log(f"link mail failed: {why}")
+    except Exception as exc:                            # noqa: BLE001
+        _log(f"link mail failed: {exc}")
 
 
 def listing():
@@ -732,7 +866,10 @@ def alexa_endpoint():
     mode = {
         "type": "AlexaInterface", "interface": "Alexa.ModeController", "version": "3",
         "instance": MODE_INSTANCE,
-        "properties": {"supported": [{"name": "mode"}], "proactivelyReported": False,
+        # Proactive only when this server can actually send ChangeReports. A
+        # device that claims it reports and never does goes stale in the app.
+        "properties": {"supported": [{"name": "mode"}],
+                       "proactivelyReported": events_credentials() is not None,
                        "retrievable": True},
         "capabilityResources": _labels("Position", "Door", asset="Alexa.Setting.Opening"),
         "configuration": {"ordered": False, "supportedModes": [
@@ -827,22 +964,30 @@ def alexa(body, now=None):
     eid = (d.get("endpoint") or {}).get("endpointId")
     link, why = resolve(alexa_token_of(d), "alexa", now)
     if link is None:
+        record("server", "refused", f"Alexa {ns}.{name}: {why} token", None, False, now)
         return alexa_error("EXPIRED_AUTHORIZATION_CREDENTIAL" if why == "expired"
                            else "INVALID_AUTHORIZATION_CREDENTIAL",
                            "this link is not valid; link the skill again", corr, eid)
-    if not allowed(link["who"]):
+    who = link["who"]
+    if not allowed(who):
+        record("alexa", "refused", f"{ns}.{name}: no longer on PETDOOR_VOICE_USERS",
+               who, False, now)
         return alexa_error("INVALID_AUTHORIZATION_CREDENTIAL",
-                           f"{link['who']} may no longer use the pet door", corr, eid)
+                           f"{who} may no longer use the pet door", corr, eid)
     if ns == "Alexa.Discovery" and name == "Discover":
+        record("alexa", "query", "discovered the door", who, True, now)
         return {"event": {"header": _header("Alexa.Discovery", "Discover.Response"),
                           "payload": {"endpoints": [alexa_endpoint()]}}}
     if ns == "Alexa.Authorization" and name == "AcceptGrant":
-        return {"event": {"header": _header("Alexa.Authorization", "AcceptGrant.Response"),
-                          "payload": {}}}
+        return accept_grant(d, link, now)
     if eid != ENDPOINT_ID:
+        record("alexa", "refused", f"{ns}.{name} for unknown device {eid}", who, False, now)
         return alexa_error("NO_SUCH_ENDPOINT", "there is no such device", corr, eid)
     st = door_state(now)
     if ns == "Alexa" and name == "ReportState":
+        record("alexa", "query", "asked for the door's state: "
+               + (("offline, " + offline_message(st).split(",")[0]) if not st.get("online")
+                  else (st.get("position") or "position unknown")), who, True, now)
         return {"event": {"header": _header("Alexa", "StateReport", corr),
                           "endpoint": {"endpointId": eid}, "payload": {}},
                 "context": {"properties": alexa_properties(st)}}
@@ -851,17 +996,228 @@ def alexa(body, now=None):
         mode = (d.get("payload") or {}).get("mode")
         action = {MODE_OPEN: "open", MODE_CLOSED: "close"}.get(mode)
         if action is None:
+            record("alexa", "refused", f"SetMode {mode}: not a position", who, False, now)
             return alexa_error("INVALID_VALUE", f"{mode} is not a position", corr, eid)
         if st.get("device") is None:
+            record("alexa", "refused", "SetMode: no door is known", who, False, now)
             return alexa_error("ENDPOINT_UNREACHABLE", "no door is known", corr, eid)
-        ok, msg = act(action, link["who"], "Alexa")
+        ok, msg = act(action, who, "alexa", now)
         if not ok:
-            return alexa_error("INTERNAL_ERROR", msg, corr, eid)
+            # Offline is ENDPOINT_UNREACHABLE, which Alexa speaks as "not
+            # responding": the honest answer, since nothing was sent.
+            return alexa_error("ENDPOINT_UNREACHABLE" if not st.get("online")
+                               else "INTERNAL_ERROR", msg, corr, eid)
         return {"event": {"header": _header("Alexa", "Response", corr),
                           "endpoint": {"endpointId": eid}, "payload": {}},
                 "context": {"properties": alexa_properties(st, want=mode)}}
+    record("alexa", "refused", f"{ns}.{name}: not something the door does", who, False, now)
     return alexa_error("INVALID_DIRECTIVE", f"{ns}.{name} is not something the door does",
                        corr, eid)
+
+
+# ------------------------------------------------------------------ Alexa: change reports
+# When the door moves, Alexa is told, rather than waiting to be asked. That is
+# what makes the door usable as a ROUTINE TRIGGER ("when the pet door closes,
+# turn on the porch light") and keeps the Alexa app's tile honest.
+#
+# Needs the skill's "Send Alexa Events" permission. Amazon then shows a second
+# client id and secret on the skill's Permissions page, distinct from the
+# account-linking pair, and sends an AcceptGrant with each new link: a code
+# that buys a refresh token for that person's event gateway.
+LWA_TOKEN_URL = "https://api.amazon.com/auth/o2/token"
+EVENTS_URL = "https://api.amazonalexa.com/v3/events"
+REPORT_RECENT_S = 900     # a move this soon after a command was that command's
+
+
+def events_credentials():
+    cid = _env("PETDOOR_ALEXA_EVENTS_CLIENT_ID")
+    sec = _env("PETDOOR_ALEXA_EVENTS_CLIENT_SECRET")
+    return (cid, sec) if cid and sec else None
+
+
+def events_url():
+    # North America by default; Europe is api.eu.amazonalexa.com and the Far
+    # East api.fe.amazonalexa.com, by the region the skill's ARN lives in.
+    return _env("PETDOOR_ALEXA_EVENTS_URL") or EVENTS_URL
+
+
+def _https_post(url, body, headers):
+    """POST and return (status, parsed JSON or {}). Replaced in tests."""
+    if not url.startswith("https://"):
+        return 0, {"error": "refusing a non-https URL"}
+    req = urllib.request.Request(url, data=body, headers=headers, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=10) as r:      # noqa: S310
+            raw = r.read(65536)
+            code = r.status
+    except urllib.error.HTTPError as e:
+        raw, code = e.read(65536), e.code
+    except Exception as e:                                    # noqa: BLE001
+        return 0, {"error": f"{type(e).__name__}: {e}"}
+    try:
+        return code, json.loads(raw or b"{}")
+    except ValueError:
+        return code, {}
+
+
+HTTP_POST = _https_post
+
+
+def _lwa(form):
+    creds = events_credentials()
+    form = dict(form, client_id=creds[0], client_secret=creds[1])
+    return HTTP_POST(LWA_TOKEN_URL, urllib.parse.urlencode(form).encode(),
+                     {"Content-Type": "application/x-www-form-urlencoded"})
+
+
+def accept_grant(d, link, now=None):
+    """Alexa.Authorization AcceptGrant: swap Amazon's code for event tokens."""
+    now = int(now or time.time())
+    ok_reply = {"event": {"header": _header("Alexa.Authorization", "AcceptGrant.Response"),
+                          "payload": {}}}
+    if events_credentials() is None:
+        record("alexa", "link", "Alexa offered state reports; not configured, so the "
+               "door is only ever asked", link["who"], True, now)
+        return ok_reply
+    code = (((d.get("payload") or {}).get("grant")) or {}).get("code") or ""
+    st, body = _lwa({"grant_type": "authorization_code", "code": code})
+    if st != 200 or not body.get("refresh_token"):
+        record("alexa", "link", f"state reports NOT set up: Amazon answered {st} "
+               f"{body.get('error', '')}".strip(), link["who"], False, now)
+        # Per Amazon's contract: a grant we cannot use is a failed link, which
+        # the person sees, rather than a link that silently never reports.
+        return {"event": {"header": _header("Alexa.Authorization", "ErrorResponse"),
+                          "payload": {"type": "ACCEPT_GRANT_FAILED",
+                                      "message": "the door could not get Alexa's event "
+                                                 "permission"}}}
+    with _S.db() as conn:
+        conn.execute("UPDATE voice_links SET evt_refresh=?, evt_access=?, evt_exp=? "
+                     "WHERE id=?", (body["refresh_token"], body.get("access_token"),
+                                    now + int(body.get("expires_in") or 0), link["id"]))
+    record("alexa", "link", "Alexa will be told when the door moves", link["who"], True, now)
+    return ok_reply
+
+
+def _events_token(link, now):
+    if link["evt_access"] and (link["evt_exp"] or 0) > now + 60:
+        return link["evt_access"]
+    st, body = _lwa({"grant_type": "refresh_token", "refresh_token": link["evt_refresh"]})
+    if st != 200 or not body.get("access_token"):
+        if st in (400, 401):
+            # The person disabled the skill, or Amazon withdrew the grant.
+            with _S.db() as conn:
+                conn.execute("UPDATE voice_links SET evt_refresh=NULL, evt_access=NULL, "
+                             "evt_exp=NULL WHERE id=?", (link["id"],))
+        record("alexa", "report", f"could not renew Amazon's event token: {st} "
+               f"{body.get('error', '')}".strip(), link["who"], False, now)
+        return None
+    with _S.db() as conn:
+        conn.execute("UPDATE voice_links SET evt_access=?, evt_exp=? WHERE id=?",
+                     (body["access_token"], now + int(body.get("expires_in") or 3600),
+                      link["id"]))
+    return body["access_token"]
+
+
+def _cause(device, now):
+    """Why the door moved, in Amazon's words, from the last door command."""
+    with _S.db() as conn:
+        row = conn.execute("SELECT source FROM commands WHERE device=? AND command LIKE "
+                           "'door %' AND delivered>=? ORDER BY delivered DESC LIMIT 1",
+                           (device, now - REPORT_RECENT_S)).fetchone()
+    src = row["source"] if row else None
+    if src in ("alexa", "alexa-skill", "google"):
+        return "VOICE_INTERACTION"
+    if src == "alexa-timer":
+        return "RULE_TRIGGER"
+    if src in ("dashboard", "cli"):
+        return "APP_INTERACTION"
+    return "PHYSICAL_INTERACTION"     # the collar, or a hand
+
+
+def change_report(token, position, cause, back=False):
+    """`back`: what changed is that the door is reachable again, not where it is."""
+    conn_prop = _prop("Alexa.EndpointHealth", "connectivity", {"value": "OK"}, 0)
+    mode = [_prop("Alexa.ModeController", "mode",
+                  MODE_OPEN if position == "OPEN" else MODE_CLOSED, 0, MODE_INSTANCE)] \
+        if position in ("OPEN", "CLOSED") else []
+    if back or not mode:
+        changed, context = [conn_prop], mode
+    else:
+        changed, context = mode, [conn_prop]
+    return {"event": {"header": _header("Alexa", "ChangeReport"),
+                      "endpoint": {"scope": {"type": "BearerToken", "token": token},
+                                   "endpointId": ENDPOINT_ID},
+                      "payload": {"change": {"cause": {"type": cause},
+                                             "properties": changed}}},
+            "context": {"properties": context}}
+
+
+def report_change(position, cause, now=None, back=False):
+    """Send one ChangeReport to every Alexa link that granted events."""
+    now = int(now or time.time())
+    with _S.db() as conn:
+        links = [dict(r) for r in conn.execute(
+            "SELECT * FROM voice_links WHERE client='alexa' AND evt_refresh IS NOT NULL")]
+    sent = 0
+    for link in links:
+        if not allowed(link["who"]) or _link_expired(link, now):
+            continue
+        tok = _events_token(link, now)
+        if tok is None:
+            continue
+        st, body = HTTP_POST(events_url(), json.dumps(
+            change_report(tok, position, cause, back)).encode(),
+            {"Content-Type": "application/json", "Authorization": f"Bearer {tok}"})
+        what = "door back online" if back or not position else f"door {position.lower()}"
+        if st == 202:
+            sent += 1
+            record("alexa", "report", f"told Alexa: {what} ({cause.lower()})",
+                   link["who"], True, now)
+        else:
+            if st == 403:
+                with _S.db() as conn:
+                    conn.execute("UPDATE voice_links SET evt_refresh=NULL, evt_access=NULL, "
+                                 "evt_exp=NULL WHERE id=?", (link["id"],))
+            record("alexa", "report", f"Alexa refused '{what}': {st} "
+                   f"{(body.get('payload') or {}).get('code') or body.get('error') or ''}"
+                   .strip(), link["who"], False, now)
+    return sent
+
+
+REPORT_ASYNC = True
+
+
+def on_upload(device, old_status, old_seen, new_status, now=None):
+    """Called by the server after every upload. Reports a move, or a return.
+
+    Off the upload's own thread: Amazon being slow must never slow the door's
+    channel, which is how every command, voice or not, reaches it."""
+    if _S is None or not enabled() or events_credentials() is None:
+        return False
+    if device != target_device():
+        return False
+    now = int(now or time.time())
+    old = _status_fields(old_status).get("door")
+    new = _status_fields(new_status).get("door")
+    was_away = old_seen is None or now - int(old_seen) > OFFLINE_AFTER_S
+    moved = new in ("OPEN", "CLOSED") and new != old
+    if not moved and not was_away:
+        return False
+    cause = _cause(device, now) if moved else "PERIODIC_POLL"
+    pos = new if new in ("OPEN", "CLOSED") else None
+    back = not moved
+    if REPORT_ASYNC:
+        threading.Thread(target=_report_safely, args=(pos, cause, back), daemon=True).start()
+    else:
+        report_change(pos, cause, now, back)
+    return True
+
+
+def _report_safely(pos, cause, back):
+    try:
+        report_change(pos, cause, back=back)
+    except Exception as exc:                            # noqa: BLE001
+        _log(f"change report failed: {type(exc).__name__}: {exc}")
 
 
 # ------------------------------------------------------------------ Alexa: custom model
@@ -910,11 +1266,17 @@ def _door_intent(action, intent, who, now, link_id=None):
     delay = _slot(intent, "delay")
     clock = _slot(intent, "time")
     day = _slot(intent, "date")
+    st = door_state(now)
     if not delay and not clock and not day:
-        st = door_state(now)
         if st.get("device") is None:
             return say("I cannot tell which pet door to use. The server knows no door yet.")
-        ok, msg = act(action, who, "Alexa")
+        if not st.get("online"):
+            act(action, who, "alexa-skill", now)        # refused, and recorded
+            return say(f"The pet door has not checked in for "
+                       f"{spoken_delay(st.get('age_s') or 0)}, so I have not sent that. "
+                       "It would only happen whenever the door came back. If you want "
+                       "it queued anyway, use the dashboard.")
+        ok, msg = act(action, who, "alexa-skill", now)
         return say(_now_phrase(action, st) if ok else f"Sorry, that was refused: {msg}.")
     now = int(now or time.time())
     if delay:
@@ -930,9 +1292,14 @@ def _door_intent(action, intent, who, now, link_id=None):
         when = spoken_time(due, now)
     ok, msg = add_timer(action, due, who, "Alexa", now, link_id=link_id)
     if not ok:
+        record("alexa-skill", "refused", f"timer for {ACTIONS[action]}: {msg}", who, False, now)
         return say(f"Sorry, {msg}.")
+    warn = ""
+    if st.get("device") is not None and not st.get("online"):
+        warn = (f" The door has not checked in for {spoken_delay(st.get('age_s') or 0)},"
+                " though. If it is still away then, the timer will not run.")
     return say(f"OK, the pet door will {_VERB[action]} {when}, within about five minutes "
-               "of that.")
+               "of that." + warn)
 
 
 def status_phrase(now=None):
@@ -973,9 +1340,12 @@ def ask(body, now=None):
         return {"version": "1.0", "response": {}}
     link, _why = resolve(custom_token_of(body), "alexa", now)
     if link is None:
+        record("server", "refused", f"Pet Door skill {kind}: not linked ({_why})",
+               None, False, now)
         return say(LINK_CARD, card={"type": "LinkAccount"})
     who = link["who"]
     if not allowed(who):
+        record("alexa-skill", "refused", "no longer on PETDOOR_VOICE_USERS", who, False, now)
         return say("This account may no longer use the pet door.")
     if kind == "LaunchRequest":
         return say("Pet Door. What should the door do?", end=False,
@@ -988,11 +1358,15 @@ def ask(body, now=None):
         return _door_intent({"OpenIntent": "open", "CloseIntent": "close",
                              "AutoIntent": "auto"}[name], intent, who, now, link["id"])
     if name == "StatusIntent":
-        return say(status_phrase(now))
+        text = status_phrase(now)
+        record("alexa-skill", "query", f"asked if the door is open: \"{text}\"", who, True, now)
+        return say(text)
     if name == "TimersIntent":
-        return say(timers_phrase(now))
+        text = timers_phrase(now)
+        record("alexa-skill", "query", f"asked what is scheduled: \"{text}\"", who, True, now)
+        return say(text)
     if name == "CancelTimersIntent":
-        n = cancel_timers(who, now)
+        n = cancel_timers(who, now, "alexa-skill")
         return say("There were no timers to cancel." if not n else
                    f"Cancelled {n} timer{'' if n == 1 else 's'}. Anything already sent "
                    "to the door still happens.")
@@ -1007,7 +1381,9 @@ def google(body, link, now=None):
     rid = str((body or {}).get("requestId") or "")
     inputs = (body or {}).get("inputs") or [{}]
     intent = (inputs[0] or {}).get("intent")
+    who = link["who"]
     if intent == "action.devices.SYNC":
+        record("google", "query", "synced the device list", who, True, now)
         return {"requestId": rid, "payload": {
             "agentUserId": link["agent_user"],
             "devices": [{
@@ -1021,6 +1397,9 @@ def google(body, link, now=None):
             }]}}
     st = door_state(now)
     if intent == "action.devices.QUERY":
+        record("google", "query", "asked for the door's state: "
+               + ("offline" if not st.get("online") else (st.get("position") or "unknown")),
+               who, True, now)
         if not st.get("online"):
             state = {"online": False, "status": "OFFLINE"}
         else:
@@ -1047,12 +1426,19 @@ def google(body, link, now=None):
                     results.append({"ids": ids, "status": "ERROR",
                                     "errorCode": "valueOutOfRange"})
                     continue
+                action = "open" if pct > 0 else "close"
                 if st.get("device") is None:
+                    record("google", "refused", f"{ACTIONS[action]}: no door is known",
+                           who, False, now)
                     results.append({"ids": ids, "status": "OFFLINE",
                                     "errorCode": "deviceOffline"})
                     continue
-                action = "open" if pct > 0 else "close"
-                ok, msg = act(action, link["who"], "Google Home")
+                ok, msg = act(action, who, "google", now)
+                if not ok and not st.get("online"):
+                    # Google speaks deviceOffline as "it is offline": nothing was sent.
+                    results.append({"ids": ids, "status": "OFFLINE",
+                                    "errorCode": "deviceOffline"})
+                    continue
                 if ok:
                     # PENDING, not SUCCESS: the door has been asked, and acts
                     # when it next calls in.
@@ -1064,7 +1450,7 @@ def google(body, link, now=None):
                                     "errorCode": "transientError"})
         return {"requestId": rid, "payload": {"commands": results}}
     if intent == "action.devices.DISCONNECT":
-        revoke(link["id"])
+        revoke(link["id"], "unlinked in the Google Home app")
         return {}
     return {"requestId": rid, "payload": {"errorCode": "notSupported"}}
 
@@ -1234,7 +1620,8 @@ def handle_get(h, path):
 
 def handle_post(h, path):
     """True if this module answered the POST."""
-    if path not in (LINK_PATH, "/oauth/token", "/api/voice/alexa", "/api/voice/google"):
+    if path not in (LINK_PATH, "/oauth/token", "/api/voice/alexa", "/api/voice/google",
+                    TIMERS_PATH):
         return False
     if not enabled():
         h._send(404, "not found")
@@ -1246,6 +1633,8 @@ def handle_post(h, path):
             _token_post(h)
         elif path == "/api/voice/alexa":
             _alexa_post(h)
+        elif path == TIMERS_PATH:
+            _timers_post(h)
         else:
             _google_post(h)
     except Exception as exc:                            # noqa: BLE001
@@ -1275,10 +1664,15 @@ def _link_post(h):
     if not nonce_ok(form.get("nonce"), who, ctx):
         return _page(h, 400, "This page has expired",
                      "<p>Start linking again from the Alexa or Google Home app.</p>")
+    platform = "alexa" if ctx["client"] == "alexa" else "google"
     if form.get("decision") != "allow":
+        record(platform, "link", f"declined linking {CLIENTS[ctx['client']]} on the "
+               "consent page", who, False)
         return _redirect(h, 303, with_query(ctx["redirect_uri"], error="access_denied",
                                             state=ctx["state"]))
     code = issue_code(who, ctx)
+    record(platform, "link", f"approved linking {CLIENTS[ctx['client']]} on the consent page",
+           who, True)
     _redirect(h, 303, with_query(ctx["redirect_uri"], code=code, state=ctx["state"]))
 
 
@@ -1290,7 +1684,7 @@ def _token_post(h):
         return h._json(400, {"error": "invalid_request"})
     code, body = exchange(form, h.headers.get("Authorization"))
     if code != 200:
-        _log(f"token exchange refused: {body.get('error')}")
+        record("server", "refused", f"token request: {body.get('error')}", None, False)
     h._json(code, body)
 
 
@@ -1328,6 +1722,31 @@ def _alexa_post(h):
     h._json(200, alexa(data))
 
 
+# PRIVATE: behind the sign-in, like /api/command. It is not one of the four
+# exact paths the vhost lets through unauthenticated.
+TIMERS_PATH = "/api/voice/timers"
+
+
+def _timers_post(h):
+    """Cancel one voice timer, or all of them, from the dashboard."""
+    bad = h._csrf_problem()
+    if bad:
+        return h._json(403, {"ok": False, "error": f"rejected: {bad}"})
+    data = _json_body(h)
+    if data is None:
+        return h._json(400, {"ok": False, "error": "expected a JSON object"})
+    who = _who(h) or "someone on the dashboard"
+    which = data.get("cancel")
+    if which == "all":
+        n = cancel_timers(who, platform="dashboard")
+    else:
+        try:
+            n = cancel_timers(who, platform="dashboard", timer_id=int(which))
+        except (TypeError, ValueError):
+            return h._json(400, {"ok": False, "error": 'expected {"cancel": id or "all"}'})
+    h._json(200, {"ok": True, "cancelled": n, "timers": all_pending_timers()})
+
+
 def _google_post(h):
     got = h.headers.get("Authorization") or ""
     tok = got[7:].strip() if got.startswith("Bearer ") else ""
@@ -1354,7 +1773,8 @@ def cli(args):
             print(f"  {r['id']}  {CLIENTS.get(r['client'], r['client']):<13} {when}  {r['who']}")
         print(f"{len(rows)} voice link(s)")
     if args.voice_revoke:
-        print("revoked" if revoke(args.voice_revoke) else "no such link")
+        print("revoked" if revoke(args.voice_revoke, "revoked on the server's command line")
+              else "no such link")
     if args.timers:
         with _S.db() as conn:
             rows = list(conn.execute("SELECT * FROM timers ORDER BY due DESC LIMIT 30"))
@@ -1367,4 +1787,4 @@ def cli(args):
             print(f"  #{r['id']:<4} {when}  {r['device']:<14} {ACTIONS[r['action']]:<11} "
                   f"{state}  ({r['who']}, {r['via']})")
     if args.cancel_timers:
-        print(f"cancelled {cancel_timers(os.environ.get('USER', 'the command line'))} timer(s)")
+        print(f"cancelled {cancel_timers(os.environ.get('USER', 'the command line'), platform='server')} timer(s)")
