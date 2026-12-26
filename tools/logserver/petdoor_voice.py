@@ -399,13 +399,11 @@ def fire_due(now=None):
 def may_still_act(who, link_id, now=None):
     """Is `who` still allowed, and is the link that set this timer still live?
 
-    A timer with no link (set from the command line, not by a voice) needs
-    only the person to be allowed."""
+    Fails CLOSED: a timer with no link is refused. Every timer is set by a
+    voice, through a link; one without is a row nothing vouches for."""
     now = now or time.time()
-    if not allowed(who):
+    if not allowed(who) or not link_id:
         return False
-    if link_id is None:
-        return True
     with _S.db() as conn:
         row = conn.execute("SELECT created FROM voice_links WHERE id=? AND who=?",
                            (link_id, who)).fetchone()
@@ -615,10 +613,12 @@ def exchange(form, basic=None, now=None):
                                     (rec["who"], client)).fetchall():
                 conn.execute("DELETE FROM voice_tokens WHERE link=?", (old["id"],))
                 conn.execute("DELETE FROM voice_links WHERE id=?", (old["id"],))
-                # The same person re-linking the same platform, through the
-                # sign-in again: their timers carry over to the new link.
-                conn.execute("UPDATE timers SET link=? WHERE link=? AND fired IS NULL "
-                             "AND cancelled IS NULL", (lid, old["id"]))
+                # Re-linking ends the old link, and its timers end with it, as
+                # on revoke. Carrying them over would hand an old link's
+                # authority to a new one nobody was shown it on.
+                conn.execute("UPDATE timers SET cancelled=?, result=? WHERE link=? AND "
+                             "fired IS NULL AND cancelled IS NULL",
+                             (int(now), "cancelled: link replaced", old["id"]))
             conn.execute("INSERT INTO voice_links(id,who,client,created,refresh,agent_user) "
                          "VALUES(?,?,?,?,?,?)", (lid, rec["who"], client, int(now),
                                                  _digest(refresh), secrets.token_hex(16)))

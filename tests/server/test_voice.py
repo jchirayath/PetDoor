@@ -313,10 +313,11 @@ def test_custom_and_timers():
     tok = link()["access_token"]
     V.ask(custom("CloseIntent", tok, delay="PT10M"), now)
     tok = link()["access_token"]                       # re-link the same platform
-    ts = V.pending_timers()
-    check(len(ts) == 1, "re-linking the same platform keeps the person's timers")
-    check(V.fire_due(now + 600) and queued() == ["door close"],
-          "and they still fire, under the new link")
+    check(V.pending_timers() == [], "re-linking cancels the old link's timers")
+    V.add_timer("open", now + 600, "jacob@example.org", "the command line", now)
+    done = V.fire_due(now + 600)
+    check(done and done[0][2].startswith("refused") and queued() == [],
+          "a timer with no link fails closed")
     reset()
     tok = link()["access_token"]
 
