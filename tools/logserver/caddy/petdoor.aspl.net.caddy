@@ -108,13 +108,13 @@ Policy: https://github.com/jchirayath/PetDoor/blob/main/SECURITY.md
 		#
 		# /oauth/authorize is past the sign-in too, and on purpose: it decides
 		# nothing, it only repacks the platform's request into ONE parameter
-		# and redirects to /oauth/link. The sign-in's hand-off cannot carry a
-		# query string with `&` in it. /oauth/link, the consent page where a
+		# and redirects to /api/voice/link. The sign-in's hand-off cannot carry a
+		# query string with `&` in it. /api/voice/link, the consent page where a
 		# person approves a link, is NOT listed, so it falls to Entra below.
 		#
 		# These are the only /api/ paths outside the sign-in. Check after any
 		# edit that the consent page is gated:
-		#   curl -o /dev/null -w '%{http_code}\n' https://<host>/oauth/link
+		#   curl -o /dev/null -w '%{http_code}\n' https://<host>/api/voice/link
 		# must be 302 to the identity provider, never 200 or 401.
 		@voice_servers path /oauth/authorize /oauth/token /api/voice/alexa /api/voice/google
 		handle @voice_servers {
@@ -167,7 +167,7 @@ Policy: https://github.com/jchirayath/PetDoor/blob/main/SECURITY.md
 	# into /dashboard.js — prefer the second.
 	#
 	# form-action names Amazon's and Google's account-linking return
-	# addresses because the consent form at /oauth/link posts here and is
+	# addresses because the consent form at /api/voice/link posts here and is
 	# answered with a 303 to one of them, and a browser holds that redirect to
 	# form-action too. The app only ever redirects to the exact address built
 	# from the configured vendor/project id; this only stops the browser

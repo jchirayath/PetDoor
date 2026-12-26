@@ -29,11 +29,12 @@ command from a press. That also fixes what a voice command MEANS:
 
 ACCOUNT LINKING. This server is the OAuth 2.0 authorization server both
 platforms link through (authorization-code grant). The consent page,
-/oauth/link, sits behind the same sign-in as the dashboard, and a link belongs
+/api/voice/link, sits behind the same sign-in as the dashboard, and a link belongs
 to the person the proxy named when they approved it. Tokens are stored as
-SHA-256 digests only. PETDOOR_VOICE_USERS, if set, is the list of people who
-may link, and it is asked again on every request, so removing somebody from it
-withdraws their voice at once. A link ends after PETDOOR_VOICE_LINK_DAYS.
+SHA-256 digests only. PETDOOR_VOICE_USERS is the list of people who may link,
+required, and asked again on every request and when a timer fires, so removing
+somebody from it withdraws their voice at once. A link ends after
+PETDOOR_VOICE_LINK_DAYS.
 
 TIMERS live in this server, not in the door and not in the assistant: neither
 platform's smart-home grammar carries a time, and the door has no queue of
@@ -49,7 +50,7 @@ Everything is configured by environment, like the rest of the server:
   PETDOOR_ALEXA_VENDOR_ID            Alexa developer console, Settings
   PETDOOR_GOOGLE_CLIENT_ID / _SECRET the pair typed into the Google console
   PETDOOR_GOOGLE_PROJECT_ID          Google Home Developer Console project id
-  PETDOOR_VOICE_USERS                optional: comma-separated emails who may link
+  PETDOOR_VOICE_USERS                REQUIRED: comma-separated emails who may link
   PETDOOR_VOICE_LINK_DAYS            default 180, 1 to 365
   PETDOOR_VOICE_NAME                 what the assistants call it; "Pet door"
   PETDOOR_VOICE_DEVICE               which door, when more than one is known
@@ -175,12 +176,19 @@ def redirect_uris(client):
 
 
 def allowed(who):
-    """May this person speak to the door? Asked on EVERY request, not at link."""
+    """May this person speak to the door? Asked on EVERY request, not at link.
+
+    REQUIRED, not optional: with PETDOOR_VOICE_USERS empty nobody may link or
+    speak. The consent page believes the sign-in proxy's X-Auth-Request-Email,
+    and on an installation whose proxy does not strip and set that header
+    (Caddy here does; a basic-auth nginx does not) anyone past the proxy could
+    claim any name. A list means that claim still has to be a name somebody
+    chose to trust with the door."""
     who = str(who or "").strip().lower()
     if not who:
         return False
     names = [n.strip().lower() for n in _env("PETDOOR_VOICE_USERS").split(",") if n.strip()]
-    return not names or who in names
+    return who in names
 
 
 LINK_DAYS = 180
@@ -369,6 +377,10 @@ def fire_due(now=None):
             continue
         if now - t["due"] > TIMER_LATE_S:
             result = f"dropped: {(now - t['due']) // 60} min late"
+        elif not may_still_act(t["who"], now):
+            # Asked again when it falls due, not only when it was set: a timer
+            # must not outlive the standing of the person who set it.
+            result = "refused: its owner is no longer allowed or no longer linked"
         else:
             ok, msg = act(t["action"], t["who"], f"a timer set through {t['via']}", now)
             result = msg if ok else f"refused: {msg}"
@@ -376,6 +388,16 @@ def fire_due(now=None):
             conn.execute("UPDATE timers SET result=? WHERE id=?", (result, t["id"]))
         done.append((t["id"], t["action"], result))
     return done
+
+
+def may_still_act(who, now=None):
+    """Is `who` still allowed, and still holding a live link on any platform?"""
+    now = now or time.time()
+    if not allowed(who):
+        return False
+    with _S.db() as conn:
+        links = conn.execute("SELECT created FROM voice_links WHERE who=?", (who,)).fetchall()
+    return any(not _link_expired(l, now) for l in links)
 
 
 def timer_loop():
@@ -621,8 +643,17 @@ def resolve(token, client, now=None):
 
 def revoke(link_id):
     with _S.db() as conn:
+        row = conn.execute("SELECT who FROM voice_links WHERE id=?", (link_id,)).fetchone()
         conn.execute("DELETE FROM voice_tokens WHERE link=?", (link_id,))
         n = conn.execute("DELETE FROM voice_links WHERE id=?", (link_id,)).rowcount
+        # Their timers go with their last link. fire_due() asks again anyway;
+        # this makes the cancellation visible in --timers rather than a refusal
+        # that only appears when the timer falls due.
+        if row and not conn.execute("SELECT 1 FROM voice_links WHERE who=?",
+                                    (row["who"],)).fetchone():
+            conn.execute("UPDATE timers SET cancelled=?, result=? WHERE who=? AND "
+                         "fired IS NULL AND cancelled IS NULL",
+                         (int(time.time()), "cancelled: link revoked", row["who"]))
     if n:
         _log(f"link {link_id} revoked")
     return bool(n)
@@ -1111,7 +1142,10 @@ def _who(h):
     return (h.headers.get("X-Auth-Request-Email") or "").strip().lower()
 
 
-LINK_PATH = "/oauth/link"
+# Under /api/ on purpose, like /api/command: every proxy recipe in
+# docs/WEB-DASHBOARD.md already protects /api/*, so the consent page is behind
+# the sign-in on an installation that followed them without a new rule.
+LINK_PATH = "/api/voice/link"
 
 
 def _consent_body(who, ctx, params):
@@ -1167,7 +1201,8 @@ def handle_get(h, path):
     if not allowed(who):
         _page(h, 403, "This account cannot be linked",
               "<p>It is not on this door's list of people who may use a voice "
-              "assistant (PETDOOR_VOICE_USERS).</p>")
+              "assistant (PETDOOR_VOICE_USERS). That list is required: with it "
+              "empty, nobody can link.</p>")
         return True
     sent = urllib.parse.parse_qs(query, max_num_fields=4)
     inner = unpack((sent.get("p") or [""])[0])

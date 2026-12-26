@@ -78,15 +78,20 @@ at the dashboard rather than while talking to a speaker in another room.
 
 The log server is the OAuth 2.0 authorization server both platforms link
 through (authorization-code grant). The person approves the link on
-`/oauth/link`, which sits behind the dashboard's sign-in. **A link belongs to the
+`/api/voice/link`, which sits behind the dashboard's sign-in. **A link belongs to the
 person the proxy named when they approved it**: `X-Auth-Request-Email`, which
 Caddy strips from the request and then sets from oauth2-proxy.
 
-- **`PETDOOR_VOICE_USERS`**, if set, is the comma-separated list of people who
-  may link, and it is **asked again on every request**, so taking somebody off
-  it withdraws their voice the next time they speak. Unset, anybody the
-  sign-in admits may link. On a single-tenant directory that is the
-  household; on anything wider, set it.
+- **`PETDOOR_VOICE_USERS` is required**: the comma-separated list of people
+  who may link. With it empty nobody can. It is **asked again on every request
+  and again when a timer falls due**, so taking somebody off it withdraws their
+  voice, and their timers, the next time either acts. It is required because
+  the consent page believes the proxy's `X-Auth-Request-Email`. Caddy strips a
+  client-sent copy and sets it itself, but a basic-auth nginx does neither, so
+  there anyone past the proxy could claim any name. The list means the claim
+  still has to be a name you chose to trust with the door.
+- **Revoking a person's last link cancels their timers**, and a timer whose
+  owner has no live link when it falls due is refused rather than run.
 - **A link ends after `PETDOOR_VOICE_LINK_DAYS`** (default 180, 1 to 365): the
   refresh is refused and the app asks the person to link again.
 - **One link per person per platform.** Linking again replaces the old one, and
@@ -108,9 +113,13 @@ Caddy strips from the request and then sets from oauth2-proxy.
   because Amazon's Lambdas share egress addresses with everybody else's.
 - **Google's DISCONNECT** (unlinking in the Home app) revokes the link here too.
 
+The consent page is under `/api/` on purpose, like `/api/command`: every proxy
+recipe in `docs/WEB-DASHBOARD.md` already protects `/api/*`, so it is behind
+the sign-in on an installation that followed them, without a new rule.
+
 `/oauth/authorize` is past the sign-in on purpose. It decides nothing: it
 repacks the platform's request into one base64url parameter and redirects to
-`/oauth/link`. The sign-in's hand-off carries the return URL in a query string
+`/api/voice/link`. The sign-in's hand-off carries the return URL in a query string
 that Caddy cannot percent-encode, so the first `&` in Amazon's request would
 end it.
 
@@ -156,9 +165,10 @@ Developer Console project for Google. Each platform is independent.
 Two changes to the vhost, both in `tools/logserver/caddy/`:
 
 - Let **`/oauth/authorize`, `/oauth/token`, `/api/voice/alexa` and
-  `/api/voice/google`** pass the sign-in, as `/ingest` does. Each carries
-  its own credential. `/oauth/link` must stay behind the sign-in. Check:
-  `curl -o /dev/null -w '%{http_code}\n' https://<host>/oauth/link` must be a
+  `/api/voice/google`** (those four exact paths, not a prefix) pass the
+  sign-in, as `/ingest` does. Each carries
+  its own credential. `/api/voice/link` must stay behind the sign-in. Check:
+  `curl -o /dev/null -w '%{http_code}\n' https://<host>/api/voice/link` must be a
   302 to the identity provider.
 - Add Amazon's and Google's return origins to the CSP's `form-action`. The
   consent form is answered with a 303 to one of them, and a browser holds that

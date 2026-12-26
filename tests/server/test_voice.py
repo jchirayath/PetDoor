@@ -71,7 +71,7 @@ def reset():
         conn.execute("INSERT INTO devices(device,last_seen,status) VALUES(?,?,?)",
                      ("backdoor", int(time.time()),
                       "rssi=-60 present=0 door=CLOSED locked=0 ovr=0 mute=0"))
-    os.environ.pop("PETDOOR_VOICE_USERS", None)
+    os.environ["PETDOOR_VOICE_USERS"] = "jacob@example.org,a@x"
 
 
 def queued():
@@ -217,6 +217,8 @@ def test_alexa_smart_home():
     r = V.alexa(directive("Alexa.ModeController", "SetMode", tok, {"mode": "Position.Ajar"}))
     check(r["event"]["header"]["name"] == "ErrorResponse", "an unknown mode is refused")
 
+    os.environ["PETDOOR_VOICE_USERS"] = ""
+    check(not V.allowed("jacob@example.org"), "with the list empty, nobody may speak")
     os.environ["PETDOOR_VOICE_USERS"] = "someone-else@example.org"
     r = V.alexa(directive("Alexa.ModeController", "SetMode", tok, {"mode": V.MODE_OPEN}))
     check(r["event"]["header"]["name"] == "ErrorResponse",
@@ -285,6 +287,20 @@ def test_custom_and_timers():
     r = V.ask(custom("CancelTimersIntent", tok), now)
     check(V.pending_timers() == [] and "Cancelled 1" in speech(r), "cancel clears them")
 
+    # A timer must not outlive its owner's standing.
+    V.ask(custom("OpenIntent", tok, delay="PT10M"), now)
+    os.environ["PETDOOR_VOICE_USERS"] = "someone-else@example.org"
+    done = V.fire_due(now + 600)
+    check(done and done[0][2].startswith("refused") and queued() == [],
+          "a timer whose owner was taken off the list is refused when it falls due")
+    os.environ["PETDOOR_VOICE_USERS"] = "jacob@example.org,a@x"
+    V.ask(custom("OpenIntent", tok, delay="PT10M"), now)
+    lid = V.resolve(tok, "alexa")[0]["id"]
+    V.revoke(lid)
+    check(V.pending_timers() == [], "revoking a person's last link cancels their timers")
+    check(V.fire_due(now + 600) == [] and queued() == [], "and nothing fires")
+    tok = link()["access_token"]
+
     r = V.ask(custom("StatusIntent", tok), now)
     check("closed" in speech(r) and "collar" in speech(r), f"status: {speech(r)!r}")
     r = V.ask(custom("OpenIntent", "forged"), now)
@@ -350,7 +366,7 @@ def test_http():
     q = urllib.parse.urlencode({"response_type": "code", "client_id": "alexa-petdoor",
                                 "redirect_uri": ALEXA_RETURN, "state": "abc&def"})
     st, hd, _ = req("GET", "/oauth/authorize?" + q)
-    check(st == 302 and hd["Location"].startswith("/oauth/link?p="),
+    check(st == 302 and hd["Location"].startswith("/api/voice/link?p="),
           "authorize hands the request on in one parameter")
     check("&" not in hd["Location"], "with no `&` for the sign-in to cut off")
     loc = hd["Location"]
@@ -365,9 +381,9 @@ def test_http():
                                    "state": "abc&def", "response_type": "code",
                                    "nonce": nonce, "decision": "allow"})
     fh = dict(who, **{"Content-Type": "application/x-www-form-urlencoded"})
-    st, _, _ = req("POST", "/oauth/link", form, dict(fh, Origin="https://evil.example"))
+    st, _, _ = req("POST", "/api/voice/link", form, dict(fh, Origin="https://evil.example"))
     check(st == 403, "a cross-origin consent post is refused")
-    st, hd, _ = req("POST", "/oauth/link", form, dict(fh, Origin="null"))
+    st, hd, _ = req("POST", "/api/voice/link", form, dict(fh, Origin="null"))
     check(st == 303 and hd["Location"].startswith(ALEXA_RETURN + "?code="),
           "approving redirects to Amazon's exact address with a code")
     code = urllib.parse.parse_qs(urllib.parse.urlsplit(hd["Location"]).query)["code"][0]
@@ -394,9 +410,9 @@ def test_http():
     check(st == 401, "Google with a forged token is 401")
 
     os.environ["PETDOOR_VOICE"] = ""
-    for m, p in (("GET", "/oauth/authorize"), ("GET", "/oauth/link"),
+    for m, p in (("GET", "/oauth/authorize"), ("GET", "/api/voice/link"),
                  ("POST", "/oauth/token"), ("POST", "/api/voice/alexa"),
-                 ("POST", "/api/voice/google"), ("POST", "/oauth/link")):
+                 ("POST", "/api/voice/google"), ("POST", "/api/voice/link")):
         st, _, _ = req(m, p, "" if m == "POST" else None)
         check(st == 404, f"with PETDOOR_VOICE unset, {m} {p} is 404")
     os.environ["PETDOOR_VOICE"] = "1"
