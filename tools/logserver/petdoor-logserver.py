@@ -44,6 +44,25 @@ from datetime import datetime, timezone
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import petdoor_voice as voice
 
+# ONE log line format for the whole server, the request log's:
+#   26/Dec/2026 14:35:50  CONTROL from 127.0.0.1: door open -> queued
+# Every NOTIFY/FIRMWARE/watchdog line used to be a bare "  NOTIFY FAILED ..."
+# with no time on it, beside timestamped request lines, so the one line that
+# said mail had stopped could not be placed against anything else. Month names
+# are fixed English, not %b: a locale must not change the log's shape. Control
+# characters are replaced so a hostile path or SMTP error cannot forge a line.
+_MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun",
+           "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+
+
+def log_line(msg):
+    t = time.localtime()
+    stamp = "%02d/%s/%04d %02d:%02d:%02d" % (t.tm_mday, _MONTHS[t.tm_mon - 1], t.tm_year,
+                                             t.tm_hour, t.tm_min, t.tm_sec)
+    clean = "".join(c if c.isprintable() else "?" for c in str(msg).strip())
+    sys.stderr.write(f"{stamp}  {clean}\n")
+
+
 DB_PATH = os.environ.get("PETDOOR_DB", "petdoor.sqlite3")
 # Reject uploads whose timestamp is further than this from ours, so a captured
 # batch cannot be replayed indefinitely.
@@ -113,7 +132,9 @@ NOTIFY_VERBS = ("door", "lock", "unlock", "defaults", "macs", "reboot", "ota",
 NOTIFY_DOOR_ARGS = ("open",)   # `door close`/`auto` are the safe direction
 
 EVENT_LABEL = {
-    "OPEN": "came in", "CLOSE": "went out", "BOOT": "restarted",
+    # The door, not the animal: an outing is open, close, open, close, so
+    # "came in"/"went out" was wrong for half of every outing's rows.
+    "OPEN": "door opened", "CLOSE": "door closed", "BOOT": "restarted",
     "REFUSED": "refused", "FIX_GOT": "beacon found", "FIX_LOST": "beacon lost",
     "STALLED": "did not complete its travel",
     "MAINT": "maintenance mode",
@@ -865,8 +886,7 @@ def notify_quiet_until():
     try:
         raw = get_setting(NOTIFY_QUIET_KEY)
     except Exception as exc:                            # noqa: BLE001
-        sys.stderr.write("  NOTIFY: cannot read the quiet period (%r); "
-                         "sending anyway\n" % (exc,))
+        log_line("NOTIFY: cannot read the quiet period (%r); sending anyway" % (exc,))
         return 0
     try:
         until = int(raw)
@@ -919,8 +939,7 @@ def notify_held(subject):
     # Logged HERE rather than left to the callers. Most of them write their own
     # line when a send fails, but not all do, and a held alert that appears in
     # no log at all is the one thing this feature must not produce.
-    sys.stderr.write("  NOTIFY QUIET: held %r (email is quiet %s)\n"
-                     % (subject, quiet_label(until)))
+    log_line("NOTIFY QUIET: held %r (email is quiet %s)" % (subject, quiet_label(until)))
     return "not sent: email is quiet " + quiet_label(until)
 
 
@@ -1091,7 +1110,7 @@ def notify_command(device, command, who, source):
     if not ok:
         # Worth a log line rather than silence: a notification that never
         # arrives is indistinguishable from nothing having happened.
-        sys.stderr.write(f"  NOTIFY FAILED for {command!r}: {why}\n")
+        log_line(f"NOTIFY FAILED for {command!r}: {why}")
 
 
 # What `commands.source` may hold. Anything else is stored as given and shown
@@ -1241,7 +1260,7 @@ def note_firmware(device, version, build, boots, git=None):
             " VALUES(?,?,?,?,?,?,?)",
             (device, version, build, git, int(time.time()), boots,
              "ota?" if recent else "cable"))
-    sys.stderr.write(f"  FIRMWARE CHANGE {device}: v{version} {build}\n")
+    log_line(f"FIRMWARE CHANGE {device}: v{version} {build}")
 
 
 def note_device(device, version, build, boots, ip, git=None):
@@ -1332,9 +1351,8 @@ def notify_events(device, rows):
         try:
             _notify_one(device, r)
         except Exception as exc:                        # noqa: BLE001
-            sys.stderr.write(
-                "  NOTIFY ERROR on %s %s/detail=%s (continuing): %r\n"
-                % (device, r.get("type"), r.get("detail"), exc))
+            log_line("NOTIFY ERROR on %s %s/detail=%s (continuing): %r"
+                     % (device, r.get("type"), r.get("detail"), exc))
 
 
 def _notify_one(device, r):
@@ -1359,7 +1377,7 @@ def _notify_one(device, r):
             cta_label="Open the dashboard",
             accent="alert")
         if not ok:
-            sys.stderr.write(f"  NOTIFY FAILED for console reject: {why}\n")
+            log_line(f"NOTIFY FAILED for console reject: {why}")
 
     # The beacon's battery went low. The second event here that earns a mail,
     # and it earns it for an unobvious reason: a flat beacon does NOT shut
@@ -1389,7 +1407,7 @@ def _notify_one(device, r):
             cta_label="Open the dashboard",
             accent="warn")
         if not ok:
-            sys.stderr.write(f"  NOTIFY FAILED for beacon battery: {why}\n")
+            log_line(f"NOTIFY FAILED for beacon battery: {why}")
 
     # A sensor went bad. The third event to earn a mail, and the most
     # urgent of the three.
@@ -1432,7 +1450,7 @@ def _notify_one(device, r):
         if ok:
             _fault_alerted[(device, r["detail"])] = True
         else:
-            sys.stderr.write(f"  NOTIFY FAILED for sensor fault: {why}\n")
+            log_line(f"NOTIFY FAILED for sensor fault: {why}")
 
     # The door has STOPPED TRYING TO CLOSE and is standing open until a
     # person deals with it. The most important thing this system produces:
@@ -1460,7 +1478,7 @@ def _notify_one(device, r):
             cta_label="Open the dashboard",
             accent="alert")
         if not ok:
-            sys.stderr.write(f"  NOTIFY FAILED for abnormal boot: {why}\n")
+            log_line(f"NOTIFY FAILED for abnormal boot: {why}")
 
     # The same sensor telling the truth again. Only mailed if the fault
     # itself was mailed: being told a door is broken and never told it
@@ -1481,7 +1499,7 @@ def _notify_one(device, r):
                  "recovers and fails repeatedly is worth a look even so.",
             accent="calm")
         if not ok:
-            sys.stderr.write(f"  NOTIFY FAILED for sensor recovery: {why}\n")
+            log_line(f"NOTIFY FAILED for sensor recovery: {why}")
 
     elif r["type"] == "UNCOMMANDED" and notify_due(device, "UNCOMMANDED"):
         # THE DOOR IS NOT WHERE IT WAS LEFT, and that deserves saying even
@@ -1538,7 +1556,7 @@ def _notify_one(device, r):
                    "inbox.",
             accent="bad")
         if not ok:
-            sys.stderr.write(f"  NOTIFY FAILED for uncommanded move: {why}\n")
+            log_line(f"NOTIFY FAILED for uncommanded move: {why}")
 
     elif r["type"] == "MANUAL" and r["detail"] == 1:
         # Held CLOSED earns a mail on arrival with NO cooldown, for the same
@@ -1578,7 +1596,7 @@ def _notify_one(device, r):
                    "by itself the way a maintenance window does.")),
             accent="bad")
         if not ok:
-            sys.stderr.write(f"  NOTIFY FAILED for hold closed: {why}\n")
+            log_line(f"NOTIFY FAILED for hold closed: {why}")
 
     elif (r["type"] == "MANUAL" and r["detail"] == 0
           and notify_due(device, "MANUAL_RELEASED")):
@@ -1591,7 +1609,7 @@ def _notify_one(device, r):
             note="Sent so the reminders stopping is explained rather than "
                  "just noticed.")
         if not ok:
-            sys.stderr.write(f"  NOTIFY FAILED for hold open: {why}\n")
+            log_line(f"NOTIFY FAILED for hold open: {why}")
 
     elif r["type"] == "GAVE_UP":
         ok, why = send_notification(
@@ -1612,7 +1630,7 @@ def _notify_one(device, r):
             cta_label="Open the dashboard",
             accent="alert")
         if not ok:
-            sys.stderr.write(f"  NOTIFY FAILED for gave-up: {why}\n")
+            log_line(f"NOTIFY FAILED for gave-up: {why}")
 
     # A travel started and never arrived. Rate limited, because a persistent
     # cause produces one of these per attempt — and the attempts that follow
@@ -1635,7 +1653,7 @@ def _notify_one(device, r):
             cta_label="Open the dashboard",
             accent="alert")
         if not ok:
-            sys.stderr.write(f"  NOTIFY FAILED for stall: {why}\n")
+            log_line(f"NOTIFY FAILED for stall: {why}")
 
 
 # ---------------------------------------------------------------- watchdog
@@ -1735,7 +1753,7 @@ def check_stale_doors():
             # said so to nobody.
             _stale_alerted[dev] = ok
             if not ok:
-                sys.stderr.write(f"  NOTIFY FAILED for stale door {dev}: {why}\n")
+                log_line(f"NOTIFY FAILED for stale door {dev}: {why}")
         elif quiet < STALE_AFTER_S and _stale_alerted.get(dev):
             _stale_alerted[dev] = False
             ok, why = send_notification(
@@ -1748,7 +1766,7 @@ def check_stale_doors():
                 cta_label="Open the dashboard",
                 accent="calm")
             if not ok:
-                sys.stderr.write(f"  NOTIFY FAILED for stale recovery {dev}: {why}\n")
+                log_line(f"NOTIFY FAILED for stale recovery {dev}: {why}")
 
 
 # ---------------------------------------------------------------------------
@@ -1818,7 +1836,7 @@ def watchdog_loop():
             set_setting(WATCHDOG_SWEEP_KEY, int(time.time()))
             set_setting(WATCHDOG_ERROR_KEY, "")
         except Exception as exc:                        # noqa: BLE001
-            sys.stderr.write(f"  watchdog error (continuing): {exc}\n")
+            log_line(f"watchdog error (continuing): {exc}")
             # Durable, because stderr scrolls out of `docker logs` and this is
             # the line somebody needs a week later.
             try:
@@ -1870,49 +1888,23 @@ def verify(body, timestamp, signature, key):
 
 
 # ------------------------------------------------------------------------- web
+# The look lives in /assets/table.css, on top of the shared theme. It used to be
+# an inline <style> block, and the proxy's Content-Security-Policy
+# (style-src 'self') blocks those: behind the proxy this page rendered as bare
+# HTML, as did every style="" attribute in its rows. So: no inline style here.
 PAGE = """<!doctype html><meta charset="utf-8"><title>PetDoor log</title>
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<style>
-:root{{color-scheme:light dark;--ink:#17212B;--dim:#6E7F8E;--line:#DFE5EB;
---bg:#FAFBFC;--panel:#fff;--in:#2A9D8F;--out:#E9A23B;--bad:#C4453B}}
-@media(prefers-color-scheme:dark){{:root{{--ink:#E6EDF3;--dim:#8B9AA8;--line:#26313C;
---bg:#0F151B;--panel:#161E26;--in:#26937F;--out:#BE8129;--bad:#E06C60}}}}
-*{{box-sizing:border-box}}
-body{{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 ui-sans-serif,
--apple-system,Segoe UI,Roboto,Arial,sans-serif;padding-block:28px;padding-left:18px;
-padding-right:18px}}
-.wrap{{max-width:940px;margin:0 auto}}
-h1{{font-size:22px;margin:0 0 2px;letter-spacing:-.02em}}
-p.sub{{color:var(--dim);margin:0 0 22px;font-size:13.5px}}
-.cards{{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:1px;
-background:var(--line);border:1px solid var(--line);border-radius:9px;overflow:hidden;
-margin-bottom:22px}}
-.card{{background:var(--panel);padding:13px 15px}}
-.card .k{{font-size:10.5px;text-transform:uppercase;letter-spacing:.09em;color:var(--dim);
-font-weight:600}}
-.card .v{{font-size:24px;font-weight:600;margin-top:2px;font-variant-numeric:tabular-nums}}
-table{{width:100%;border-collapse:collapse;background:var(--panel);border:1px solid var(--line);
-border-radius:9px;overflow:hidden;font-size:13.5px}}
-th{{text-align:left;font-size:10.5px;text-transform:uppercase;letter-spacing:.08em;
-color:var(--dim);padding:10px 13px;border-bottom:1px solid var(--line)}}
-td{{padding:8px 13px;border-bottom:1px solid var(--line)}}
-tr:last-child td{{border-bottom:0}}
-.mono{{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-variant-numeric:tabular-nums}}
-.pill{{display:inline-block;font-size:11.5px;font-weight:600;padding:2px 9px;border-radius:99px}}
-.i{{background:color-mix(in srgb,var(--in) 18%,transparent);color:var(--in)}}
-.o{{background:color-mix(in srgb,var(--out) 22%,transparent);color:var(--out)}}
-.b{{background:color-mix(in srgb,var(--bad) 18%,transparent);color:var(--bad)}}
-.s{{background:color-mix(in srgb,var(--dim) 18%,transparent);color:var(--dim)}}
-a{{color:var(--in)}}
-.bar{{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:22px;font-size:13px}}
-</style>
+<link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/assets/theme.css">
+<link rel="stylesheet" href="/assets/table.css">
 <div class="wrap">
+<p class="back"><a href="/dashboard">&larr; Dashboard</a></p>
 <h1>PetDoor log</h1>
 <p class="sub">{sub}</p>
 <div class="cards">{cards}</div>
 <div class="bar"><a href="/export.csv">Download all as CSV</a>
-<span style="color:var(--dim)">&mdash; drop it into the Door Log portal for charts</span></div>
-<table><thead><tr><th>When</th><th>Door</th><th>Event</th><th>Detail</th><th>Signal</th></tr></thead>
+<span class="dim">&mdash; for a spreadsheet, or the Door Log portal (docs/PORTAL.md)</span></div>
+<table><thead><tr><th>When (UTC)</th><th>Door</th><th>Event</th><th>Detail</th><th>Signal</th></tr></thead>
 <tbody>{rows}</tbody></table>
 </div>"""
 
@@ -1923,7 +1915,14 @@ def render():
                             "LIMIT 300").fetchall()
         total = conn.execute("SELECT COUNT(*) c FROM events").fetchone()["c"]
         devices = conn.execute("SELECT COUNT(DISTINCT device) c FROM events").fetchone()["c"]
-        trips = conn.execute("SELECT COUNT(*) c FROM events WHERE type='CLOSE'").fetchone()["c"]
+        # A trip is every OTHER close, per door, in time order: open (leaving),
+        # close, open (back), close. Counting closes doubled it, so this page
+        # said 222 where the dashboard's trips() said 111 for the same log.
+        trips = 0
+        for dev in conn.execute("SELECT DISTINCT device FROM events"):
+            n = conn.execute("SELECT COUNT(*) c FROM events WHERE device=? AND "
+                             "type='CLOSE' AND epoch>0", (dev["device"],)).fetchone()["c"]
+            trips += (n + 1) // 2
         brown = conn.execute("SELECT COUNT(*) c FROM events WHERE type='BOOT' AND detail=9"
                              ).fetchone()["c"]
         last = conn.execute("SELECT MAX(received) m FROM events").fetchone()["m"]
@@ -1951,11 +1950,11 @@ def render():
             # UNCOMMANDED branch below exists to avoid.
             detail = ACT_SOURCE.get(r["detail"], f'source {r["detail"]}')
             if r["detail"] == 3:
-                detail = f'<strong style="color:var(--bad)">{detail}</strong>'
+                detail = f'<strong class="bad">{detail}</strong>'
         elif r["type"] == "BOOT":
             detail = RESET_REASON.get(r["detail"], f'reset {r["detail"]}')
             if r["detail"] == 9:
-                detail = f'<strong style="color:var(--bad)">{detail}</strong>'
+                detail = f'<strong class="bad">{detail}</strong>'
         elif r["type"] == "REFUSED":
             # 1-6 are ActuationResult; 100 is the scheduled lockout, which is
             # deliberately outside that enum so adding to it cannot re-label
@@ -1975,7 +1974,7 @@ def render():
                 bits.append("assumed — no switch confirmed it")
             detail = html.escape(", ".join(bits))
         elif r["type"] == "GAVE_UP":
-            detail = ('<strong style="color:var(--bad)">'
+            detail = ('<strong class="bad">'
                       f'{r["detail"]} close attempts stalled; the door is staying OPEN'
                       "</strong>")
         elif r["type"] == "UNCOMMANDED":
@@ -1996,7 +1995,7 @@ def render():
                       "inferred from the duration of the movement"
             else:
                 how = "a limit switch saw it"
-            detail = ('<strong style="color:var(--bad)">'
+            detail = ('<strong class="bad">'
                       f"the door moved to {where} and nothing commanded it"
                       f'</strong> <span class="muted">({how})</span>')
         elif r["type"] == "RETRY":
@@ -2009,7 +2008,7 @@ def render():
                 r["detail"], (f"fault {r['detail']}", "unrecognised code"))
             ev = sensor_fault_evidence(
                 r["detail"], r["src"] if "src" in r.keys() else 0)
-            detail = ('<strong style="color:var(--bad)">' + html.escape(what)
+            detail = ('<strong class="bad">' + html.escape(what)
                       + "</strong> — " + html.escape(why)
                       + (" (" + html.escape(ev) + ")" if ev else ""))
         elif r["type"] == "SENSOR_OK":
@@ -2021,21 +2020,21 @@ def render():
             mv = r["src"] if "src" in r.keys() and r["src"] else None
             where = f" ({mv} mV)" if mv else ""
             if r["detail"] == 1:
-                detail = ('<strong style="color:var(--bad)">'
+                detail = ('<strong class="bad">'
                           f"LOW{where} — replace the beacon battery</strong>")
             else:
                 detail = f"back above the threshold{where}"
         elif r["type"] == "NO_MOVE":
             # The relay fired and nothing moved. Louder than STALLED, which at
             # least means the door tried.
-            detail = ('<strong style="color:var(--bad)">relay fired, door never moved</strong>')
+            detail = ('<strong class="bad">relay fired, door never moved</strong>')
         elif r["type"] == "MANUAL":
             if r["detail"] == 1:
                 # The spare column says HOW. Rows written before the firmware
                 # carried it have 0 and must stay unannotated rather than being
                 # attributed to a channel that was never recorded.
                 how = override_source(r["src"] if "src" in r.keys() else 0)
-                detail = ('<strong style="color:var(--bad)">a person took '
+                detail = ('<strong class="bad">a person took '
                           "control — nothing automatic will move this door</strong>")
                 if how:
                     detail += f' <span class="muted">({how[0]})</span>'
@@ -2050,7 +2049,7 @@ def render():
             detail = {1: "attached", 2: "refused, already in session",
                       3: "no password given"}.get(r["detail"])
             if detail is None:
-                detail = ('<strong style="color:var(--bad)">WRONG PASSWORD</strong>'
+                detail = ('<strong class="bad">WRONG PASSWORD</strong>'
                           if r["detail"] == 0 else f'detail {r["detail"]}')
             # Rendered as ".188" rather than a bare number: it is the last
             # octet of an address, and the door cannot send the other three.
@@ -2059,11 +2058,11 @@ def render():
                 detail += f' from .{src}'
         out.append(
             f'<tr><td class="mono">{html.escape(when)}</td>'
-            f'<td style="color:var(--dim)">{html.escape(r["device"])}</td>'
+            f'<td class="dim">{html.escape(r["device"])}</td>'
             f'<td><span class="pill {cls.get(r["type"], "s")}">'
             f'{html.escape(EVENT_LABEL.get(r["type"], r["type"]))}</span></td>'
-            f'<td style="color:var(--dim)">{detail}</td>'
-            f'<td class="mono" style="color:var(--dim)">'
+            f'<td class="dim">{detail}</td>'
+            f'<td class="mono dim">'
             f'{str(r["rssi"]) + " dBm" if r["rssi"] else ""}</td></tr>')
 
     with db() as conn:
@@ -2074,15 +2073,14 @@ def render():
             age = int((time.time() - (d["last_seen"] or 0)) / 60)
             bits.append(f'{html.escape(d["device"])} v{html.escape(d["version"] or "?")} '
                         f'&middot; boot #{d["boots"] or 0} &middot; {age} min ago')
-        cards += ('<div class="card"><div class="k">Doors</div>'
-                  '<div style="font-size:12.5px;margin-top:4px;line-height:1.6">'
+        cards += ('<div class="card"><div class="k">Last heard</div>'
+                  '<div class="doors">'
                   + "<br>".join(bits) + "</div></div>")
 
     ago = f"last upload {int((time.time() - last) / 60)} min ago" if last else "nothing received yet"
     sub = f"{ago} &middot; showing newest {len(rows)} of {total:,}"
     return PAGE.format(sub=sub, cards=cards,
-                       rows="".join(out) or '<tr><td colspan="5" style="padding:30px;'
-                                            'text-align:center;color:var(--dim)">'
+                       rows="".join(out) or '<tr><td colspan="5" class="empty">'
                                             'No events yet. Point a door at this server.</td></tr>')
 
 
@@ -2090,7 +2088,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
     server_version = "PetDoorLog/1.0"
 
     def log_message(self, fmt, *args):
-        sys.stderr.write("%s  %s\n" % (self.log_date_time_string(), fmt % args))
+        log_line(fmt % args)
 
     def _send(self, code, body, ctype="text/plain; charset=utf-8"):
         body = body.encode() if isinstance(body, str) else body
@@ -2590,7 +2588,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                             before["last_seen"] if before else None,
                             self.headers.get("X-PetDoor-Status"))
         except Exception as exc:                        # noqa: BLE001
-            sys.stderr.write(f"  voice report error (continuing): {exc}\n")
+            log_line(f"voice report error (continuing): {exc}")
 
         # ------------------------------------------------------------------
         # The reply is the only channel we have to a door behind NAT: it calls

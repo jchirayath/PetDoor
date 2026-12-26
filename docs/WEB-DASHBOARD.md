@@ -368,19 +368,21 @@ because a threshold is a value you consider, not something you tap by accident:
 | | close filter: median window, smoothing | `filter` |
 | | open filter: median window, smoothing | `openfilter` |
 | Timing | open dwell, close dwell, minimum interval | `dwell` |
-| | door travel time | `travel` |
+| | door travel time: open leg, close leg | `travel` |
+| | wake press: idle ms before an extra press | `wake` |
+| | stalled close: minutes between attempts, attempts | `retry` |
 | Relay | pulse length | `pulse` |
 | | presses per actuation, and the gap | `presses` |
 | | interlock dead time | `gap` |
 | Buzzer | GPIO pin, active/passive, polarity | `buzzer` |
 | Limit switches | open-end pin, closed-end pin, polarity | `sensors` |
 | Calling in | settle, minimum interval, heartbeat | `upload` |
-| Maintenance | upload a beacon scan | `scan` |
-| | reset statistics | `resetstats` |
+| Device | upload a beacon scan | `scan` |
+| | reset statistics | `resetstats` **(asks first)** |
 | | open an OTA window | `ota` **(asks first)** |
 | | restart the door | `reboot` **(asks first)** |
 | | revert every stored setting | `defaults` **(asks first)** |
-| | change the beacon list | `macs` **(asks first)** |
+| | change the beacon list | `macs` — not on the page: `petdoor-logserver.py --queue macs ...` |
 
 Only the credentials are off limits — `wifi`, the endpoint, the shared key and
 the OTA password. Those are the channel the command itself travels over, and

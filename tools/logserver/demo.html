@@ -22,7 +22,9 @@
     </a>
     <div class="sitenav">
       <a class="wide-only" href="/#how">How it works</a>
+      <a class="wide-only" href="/#architecture">Architecture</a>
       <a class="wide-only" href="/#hardware">Hardware</a>
+      <a class="wide-only" href="/#safety">Safety</a>
       <a href="/demo" aria-current="page"><span class="wide-only">Sample dashboard</span><span class="narrow-only">Demo</span></a>
       <a class="wide-only" href="https://github.com/jchirayath/PetDoor">GitHub</a>
       <a class="go" href="/dashboard">Sign in</a>
@@ -73,8 +75,8 @@
   <div class="head">
     <div><h2>Daily rhythm</h2></div>
     <div class="legend">
-      <span><i class="dot bg-out"></i>went out</span>
-      <span><i class="dot bg-in"></i>came in</span>
+      <span><i class="dot bg-out"></i>door closed</span>
+      <span><i class="dot bg-in"></i>door opened</span>
       <span><i class="swatch sw-out"></i>outside</span>
       <span><i class="swatch sw-night"></i>night</span>
     </div>
@@ -84,7 +86,7 @@
 
 <section>
   <div class="head">
-    <h2>How long he stays out</h2>
+    <h2>How long each trip lasts</h2>
     <span class="hint" id="durhint"></span>
   </div>
   <div class="body"><div class="chart" id="durations"></div>

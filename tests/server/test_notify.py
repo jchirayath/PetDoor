@@ -249,7 +249,7 @@ def test_a_failsafe_reversal_is_not_rendered_as_an_ordinary_open():
     page = srv.render()
     check("fail-safe reversal" in page,
           "detail 3 names itself a fail-safe reversal, not a plain open")
-    check('var(--bad)">fail-safe reversal' in page,
+    check('class="bad">fail-safe reversal' in page,
           "and is rendered loudly, because it means a close stalled")
 
 

@@ -260,7 +260,12 @@ def tz():
 
 
 def _log(msg):
-    sys.stderr.write(f"{time.strftime('%d/%b/%Y %H:%M:%S')}  VOICE {msg}\n")
+    # The server's own line format (log_line), so voice lines interleave with
+    # the request log rather than carrying a locale-dependent %b of their own.
+    if _S is not None and hasattr(_S, "log_line"):
+        _S.log_line(f"VOICE {msg}")
+    else:
+        sys.stderr.write(f"VOICE {msg}\n")
 
 
 # Where a voice action came from. Stored in commands.source and
@@ -543,7 +548,7 @@ def timer_loop():
         try:
             fire_due()
         except Exception as exc:                        # noqa: BLE001
-            sys.stderr.write(f"  timer error (continuing): {exc}\n")
+            _log(f"timer error (continuing): {exc}")
 
 
 def start():

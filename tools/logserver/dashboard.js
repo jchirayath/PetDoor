@@ -2,8 +2,13 @@
 // (petdoor-logserver.py EVENT_LABEL). An event missing here used to render as
 // "undefined" — which is how a door moved by hand vanished from this page while
 // sitting correctly in the database.
-const EV={OPEN:"came in",CLOSE:"went out",BOOT:"restarted",REFUSED:"refused",FIX_GOT:"beacon found",FIX_LOST:"beacon lost",STALLED:"did not complete its travel",
-  UNCOMMANDED:"moved, not by PetDoor",RETRY:"pressed again",GAVE_UP:"gave up closing",WAKE:"woke the controller",NO_MOVE:"did not move at all",
+// OPEN and CLOSE are the DOOR, not the animal: one outing is OPEN (on the way
+// out), CLOSE, OPEN (back), CLOSE — see trips(). Labelled "came in" and "went
+// out", half of every outing's rows said the opposite of what happened. Which
+// close starts a spell outside is worked out by trips(), and shown as the
+// "outside" span, not claimed row by row.
+const EV={OPEN:"door opened",CLOSE:"door closed",BOOT:"restarted",REFUSED:"refused",FIX_GOT:"beacon found",FIX_LOST:"beacon lost",STALLED:"did not complete its travel",
+  UNCOMMANDED:"moved, not by PetDoor",RETRY:"pressed again",GAVE_UP:"GAVE UP closing",WAKE:"woke the controller",NO_MOVE:"did not move at all",
   MAINT:"maintenance mode",MANUAL:"under manual control",CONSOLE:"network console",BEACON_LOW:"beacon battery",SENSOR_FAULT:"sensor fault",SENSOR_OK:"sensor recovered"};
 // The fallback is the type string as uploaded, so it is escaped: it reaches
 // innerHTML, and a signed upload is still not a reason to trust its markup.
@@ -16,12 +21,19 @@ const evLabel=t=>EV[t]||escHtml(t);
 function uncommandedDetail(e){
   const inferred=e.detail>=10, st=inferred?e.detail-10:e.detail;
   const where=st===1?"open":st===2?"closed":"state "+st;
-  const how=inferred?(e.src?`inferred from ${(e.src/1000).toFixed(1)} s of movement`:"inferred from the movement")
+  // The same words as /table's, so the two views of one event read alike.
+  const how=inferred?(e.src?`inferred from ${(e.src/1000).toFixed(1)} s of movement \u2014 no limit switch saw it`:"inferred from the duration of the movement")
                     :"a limit switch saw it";
-  return `<strong data-u="c-fault">moved to ${where}, nothing commanded it</strong> <span data-u="c-ink3">(${how})</span>`;
+  return `<strong data-u="c-fault">the door moved to ${where} and nothing commanded it</strong> <span data-u="c-ink3">(${how})</span>`;
 }
 const RESET={1:"power-on",3:"software",4:"panic",5:"interrupt watchdog",6:"task watchdog",7:"watchdog",9:"brownout",};
-const REFUSE={1:"already there",2:"too soon after last move",3:"boot grace period"};
+// ActuationResult (petdoor/door.h), plus 100 for the scheduled lockout,
+// which sits outside the enum on purpose (CLAUDE.md invariant 17). The same
+// words as /table's: this had stopped at 3, so every later refusal read
+// "reason 4" here while /table named it.
+const REFUSE={1:"already there",2:"too soon after last move",3:"boot grace period",
+  4:"already travelling",5:"waiting to retry a failed close",6:"gave up closing \u2014 staying open",
+  100:"scheduled lockout"};
 // OPEN and CLOSE spend `detail` on the ActuationSource (petdoor/door.h), so
 // without this the Detail column was BLANK for every door movement — which is
 // how a page full of correct beacon opens read as "nothing tagged the beacon".
@@ -335,8 +347,10 @@ function renderStrip(){
   }
   days.forEach((d,i)=>{
     const y=T+i*rowH+rowH/2;
+    // `d` is a LOCAL calendar date. Parsed as UTC midnight, getDay() gave the
+    // previous weekday anywhere west of Greenwich: Saturday 12-26 read "Fri".
     const lbl=new Date(d+"T00:00:00Z");
-    g+=`<text x="${L-12}" y="${y+4}" text-anchor="end" font-size="11.5" fill="var(--ink-2)" font-family="IBM Plex Mono,monospace">${["Sun","Mon","Tue","Wed","Thu","Fri","Sat"][lbl.getDay()]} ${d.slice(5)}</text>`;
+    g+=`<text x="${L-12}" y="${y+4}" text-anchor="end" font-size="11.5" fill="var(--ink-2)" font-family="IBM Plex Mono,monospace">${["Sun","Mon","Tue","Wed","Thu","Fri","Sat"][lbl.getUTCDay()]} ${d.slice(5)}</text>`;
     g+=`<line x1="${L}" y1="${y}" x2="${L+plot}" y2="${y}" stroke="var(--line-2)" stroke-width="1"/>`;
     // outside spans
     for(const t of tr){
@@ -347,8 +361,8 @@ function renderStrip(){
     }
     for(const e of dated.filter(e=>dayKey(e.epoch)===d)){
       const cx=x(secsIntoDay(e.epoch));
-      if(e.type==="CLOSE") g+=`<circle cx="${cx}" cy="${y}" r="5" fill="var(--out)" stroke="var(--panel)" stroke-width="2"><title>Went out ${fmtClock(e.epoch)}</title></circle>`;
-      else if(e.type==="OPEN") g+=`<circle cx="${cx}" cy="${y}" r="5" fill="var(--in)" stroke="var(--panel)" stroke-width="2"><title>Came in ${fmtClock(e.epoch)}</title></circle>`;
+      if(e.type==="CLOSE") g+=`<circle cx="${cx}" cy="${y}" r="5" fill="var(--out)" stroke="var(--panel)" stroke-width="2"><title>Door closed ${fmtClock(e.epoch)}</title></circle>`;
+      else if(e.type==="OPEN") g+=`<circle cx="${cx}" cy="${y}" r="5" fill="var(--in)" stroke="var(--panel)" stroke-width="2"><title>Door opened ${fmtClock(e.epoch)}</title></circle>`;
       else if(e.type==="UNCOMMANDED"){const st=e.detail>=10?e.detail-10:e.detail;
         g+=`<rect x="${cx-4.5}" y="${y-4.5}" width="9" height="9" transform="rotate(45 ${cx} ${y})" fill="var(--panel)" stroke="var(--fault)" stroke-width="2"><title>Moved to ${st===1?"open":st===2?"closed":"?"} with nothing commanding it ${fmtClock(e.epoch)}</title></rect>`;}
       else if(e.type==="BOOT") g+=`<rect x="${cx-2}" y="${y-9}" width="4" height="18" rx="1.5" fill="${e.detail===9?"var(--fault)":"var(--ink-3)"}"><title>${e.detail===9?"Brownout":"Restart"} ${fmtClock(e.epoch)}</title></rect>`;
@@ -486,7 +500,7 @@ function renderDoors(devs){
   // Set below once we know whether any panel had anything to show.
   const now=Date.now()/1000;
   const panels=devs.map(d=>{
-    const esc=t=>String(t==null?"":t).replace(/[<>&]/g,"");
+    const esc=escHtml;   // one escaper for the page; the local strippers dropped characters instead
     const mins=Math.round((now-(d.last_seen||0))/60);
     // A door that has not called in for hours is either off, off the network,
     // or failing to upload — worth flagging rather than leaving to be noticed.
@@ -568,10 +582,10 @@ const SETTINGS=[
   {g:"Detection", rows:[
     {verb:"thresholds", lab:"Signal thresholds",
      sub:"dBm. Opens above the first, closes below the second",
-     f:[{c:"enter",min:-120,max:0,ph:"-58"},{c:"exit",min:-120,max:0,ph:"-68"}]},
+     f:[{c:"enter",min:-120,max:0,ph:"-65"},{c:"exit",min:-120,max:0,ph:"-75"}]},
     {verb:"filter", lab:"Close filter",
      sub:"median window (odd, 1-15) and smoothing (0-1). Slower = steadier",
-     f:[{c:"fwin",min:1,max:15,step:2,ph:"5"},{c:"falpha",min:0.01,max:1,step:0.01,ph:"0.30"}]},
+     f:[{c:"fwin",min:1,max:15,step:2,ph:"7"},{c:"falpha",min:0.01,max:1,step:0.01,ph:"0.35"}]},
     {verb:"openfilter", lab:"Open filter",
      sub:"must never be slower than the close filter, or a departure is noticed before an arrival",
      f:[{c:"owin",min:1,max:15,step:2,ph:"1"},{c:"oalpha",min:0.01,max:1,step:0.01,ph:"0.90"}]},
@@ -581,9 +595,18 @@ const SETTINGS=[
      sub:"ms near before opening / ms away before closing / ms between actuations",
      f:[{c:"dopen",min:100,max:600000,ph:"1500"},{c:"dclose",min:100,max:600000,ph:"15000"},
         {c:"dmin",min:100,max:600000,ph:"5000"}]},
+    // Two values, as the door has stored them since upright mounting showed
+    // the legs differ by seconds (CLAUDE.md, "The reference door"). One box
+    // showed only the open leg, so a calibrated close was invisible here.
     {verb:"travel", lab:"Door travel time",
-     sub:"ms. Drives the moving LED and the buzzer. 0 = announce nothing",
-     f:[{c:"travel",min:0,max:120000,ph:"15000"}]},
+     sub:"ms to open / ms to close. The arrival deadline with limit switches; drives the moving LED and the buzzer. 0 = announce nothing",
+     f:[{c:"topen",min:0,max:120000,ph:"15000"},{c:"tclose",min:0,max:120000,ph:"15000"}]},
+    {verb:"wake", lab:"Wake press",
+     sub:"ms idle after which an extra press wakes a sleeping controller. 0 = off, else 5000-3600000",
+     f:[{c:"wake",min:0,max:3600000,ph:"30000"}]},
+    {verb:"retry", lab:"Stalled close",
+     sub:"minutes between attempts / attempts before it stays open and says so. A stalled close always fails open",
+     f:[{c:"retrymin",min:1,max:1440,ph:"5"},{c:"retrymax",min:1,max:10,ph:"3"}]},
   ]},
   {g:"Calling in", rows:[
     {verb:"upload", lab:"How often the door reports",
@@ -595,7 +618,7 @@ const SETTINGS=[
   {g:"Relay", rows:[
     {verb:"pulse", lab:"Pulse length",
      sub:"ms the relay stays closed \u2014 the length of the button press",
-     f:[{c:"pulse",min:50,max:10000,ph:"500"}]},
+     f:[{c:"pulse",min:50,max:10000,ph:"1000"}]},
     {verb:"presses", lab:"Presses per actuation",
      sub:"1-3, and ms between them. A blind retry \u2014 see the docs before raising it",
      f:[{c:"pcount",min:1,max:3,ph:"1"},{c:"pgap",min:200,max:5000,ph:"1000"}]},
@@ -647,8 +670,6 @@ let settingsRenderedFor=null;
 function renderSettings(){
   const sec=$("settingssec"), host=$("settings");
   if(!sec||!host) return;
-  // No web control means no settings to offer: hide the tab itself rather than
-  // leaving a tab that opens onto nothing.
   // No web control means no settings to offer: hide that tab rather than
   // leaving one that opens onto nothing.
   const btn=$("tab-btn-settings");
@@ -672,7 +693,7 @@ function renderSettings(){
   if(settingsRenderedFor===sig && host.children.length) return;
   settingsRenderedFor=sig;
 
-  const esc=t=>String(t==null?"":t).replace(/[<>&"]/g,"");
+  const esc=escHtml;   // one escaper for the page; the local strippers dropped characters instead
   const cfg=parseStatus(d.config);
   const known=Object.keys(cfg).length>0;
 
@@ -740,12 +761,14 @@ function renderSettings(){
     +`</div>`;
 
   // Things that lose state or take the door off the air. Each asks first.
-  html+=`<div class="setgrp"><h3>Maintenance</h3><div class="ctl">`
+  // "Device", not "Maintenance": the Controls tab's Maintenance row is the
+  // inert window, and two groups with one name did two unrelated things.
+  html+=`<div class="setgrp"><h3>Device</h3><div class="ctl">`
     +`<button data-cmd="scan">Upload beacon scan</button>`
-    +`<button data-cmd="resetstats">Reset statistics</button>`
+    +`<button data-cmd="resetstats" data-confirm="Reset the signal statistics (weakest RSSI, worst gap)? The door's settings are not touched.">Reset statistics</button>`
     +`<button data-cmd="ota" data-confirm="Open an OTA window? You then have a few minutes to push firmware from a laptop.">Open OTA window</button>`
     +`<button data-cmd="reboot" data-confirm="Restart the door? It will be off the air for about a minute.">Restart door</button>`
-    +`<button class="act-lock" data-cmd="defaults" data-confirm="Revert EVERY stored setting to the compiled-in defaults? Thresholds, dwell, filters, pulse and travel are all lost. The beacon list, the lock and the buzzer pin are kept.">Revert all settings</button>`
+    +`<button class="b-danger" data-cmd="defaults" data-confirm="Revert EVERY stored setting to the compiled-in defaults? Thresholds, dwell, filters, pulse and travel are all lost. The beacon list, the lock and the buzzer pin are kept.">Revert all settings</button>`
     +`</div></div>`;
 
   html+=`<div class="said" id="setsaid"></div>`;
@@ -778,6 +801,10 @@ function applySetting(verb,host){
     cmd = (+pin < 0) ? "buzzer off"
         : `buzzer ${pin} ${$("bz-type").value} ${$("bz-pol").value}`;
   }else if(verb==="maint"){
+    // The Start button lives on the CONTROLS tab, so its message goes to that
+    // panel's line. It used to go to #setsaid, a tab away: pressing Start with
+    // the box at 0 refused silently.
+    const say=$("said");
     // The box is HOURS because that is what a long window is thought about in;
     // the command is MINUTES. Converting here rather than asking for minutes
     // keeps "999" from meaning sixteen hours by accident.
@@ -793,7 +820,7 @@ function applySetting(verb,host){
     // path sends unconfirmed, and `maint` is a verb the server insists on
     // confirming. Without this the Start button would 400 every time.
     if(!confirm(`Start a ${h}-hour maintenance window? For ${h} hours the collar will NOT open or close the door, and the network console stays listening over WiFi. It ends by itself.`)) return;
-    send(`maint ${h*60}`,"setsaid",true);
+    send(`maint ${h*60}`,"said",true);
     return;
   }else{
     const vals=[...host.querySelectorAll(`input[data-verb="${verb}"]`)].map(i=>i.value.trim());
@@ -847,7 +874,7 @@ function renderSchedule(){
   // Local, like every other renderer here. It was global-by-accident in the
   // first version of this panel, which threw "Can't find variable: esc" and
   // took the whole dashboard down — a parse check cannot catch that.
-  const esc=t=>String(t==null?"":t).replace(/[<>&"]/g,"");
+  const esc=escHtml;   // one escaper for the page; the local strippers dropped characters instead
   sec.hidden=false;
 
   const d=devices[0]||{};
@@ -1067,7 +1094,7 @@ function renderControl(){
   // and only the buttons go.
   if(!controlOn) return;
 
-  const esc=t=>String(t==null?"":t).replace(/[<>&]/g,"");
+  const esc=escHtml;   // one escaper for the page; the local strippers dropped characters instead
   const d=devices[0]||{};
   const st=parseStatus(d.status);
   const locked=st.locked==="1";
@@ -1137,7 +1164,7 @@ function renderControl(){
               +` data-confirm="Start a ${maintLabel(m)} maintenance window? The collar will NOT open or close the door until it expires, and the console opens over WiFi. The window ends by itself.">`
               +`${maintLabel(m)}</button>`).join("")
             +`<span class="glabel">custom</span>`
-            +`<input id="mt-hours" type="number" min="0" max="${MAINT_MAX_H}" step="1" value="0" style="width:5.5em">`
+            +`<input id="mt-hours" type="number" min="0" max="${MAINT_MAX_H}" step="1" value="0">`
             +`<span class="glabel">hours</span>`
             +`<button class="b-quiet" data-apply="maint">Start</button>`))
     +'</div>'
@@ -1187,9 +1214,13 @@ function renderControl(){
   }
 
   host.innerHTML=buttons+queue
-    +`<p class="note"><b>Open</b> and <b>Close</b> press the door controller's buttons once. `
-    +`<b>Auto</b> hands control back to the collar. <b>Lock</b> stops the collar opening the door `
-    +`at all — it does not stop an open door closing.<br>`
+    // Said the way the voice consent page says it, because it is the same
+    // rule: this note used to describe Open and Close as one button press,
+    // and leave out that the collar then stops moving the door.
+    +`<p class="note"><b>Open</b> and <b>Close</b> move the door and take <b>manual control</b>: `
+    +`the collar stops moving it until you press <b>Auto</b>. <b>Hold open</b> and <b>Hold closed</b> `
+    +`do the same, but drive the door even when it believes it is already there. `
+    +`<b>Lock</b> stops the collar opening the door at all — it does not stop an open door closing.<br>`
     +`Nothing here is instant: the door collects commands when it next calls in, usually within `
     +`five minutes, and sooner if the collar is away. Until then you can cancel.</p>`
     +quietNote()
@@ -1215,6 +1246,12 @@ function renderControl(){
       if(q && !confirm(q)) return;
       send(el.dataset.cmd,"said",!!q);
     });
+  });
+  // The custom maintenance window's Start. It carried data-apply="maint" from
+  // the day it was added, but only the Settings tab wired data-apply, so on
+  // this panel the button did nothing at all — not even refuse.
+  host.querySelectorAll("button[data-apply]").forEach(el=>{
+    el.addEventListener("click",()=>applySetting(el.dataset.apply,host));
   });
   const c=$("cancelq");
   if(c) c.addEventListener("click",cancelQueued);
@@ -1269,7 +1306,11 @@ async function cancelQueued(){
    threshold: one is a thing you did to the door today, the other changes how it
    behaves from now on. They were one table while there was one page; with a tab
    each they belong beside the panel that produced them. */
-const CONTROL_VERBS=new Set(["door","lock","unlock","beep","scan","resetstats","reboot","ota"]);
+// Beside the panel that produced them: every verb the Controls panel sends.
+// mute, unmute and maint used to fall into the Settings log, a tab away from
+// their buttons; scan, resetstats, reboot and ota are the Settings tab's
+// Device group and are logged there.
+const CONTROL_VERBS=new Set(["door","lock","unlock","beep","mute","unmute","maint","schedule"]);
 
 // withMoves: also list the door moving when nothing here asked it to — a hand on
 // the flap, the controller's own panel or timer. Without them the Controls log
@@ -1278,7 +1319,7 @@ const CONTROL_VERBS=new Set(["door","lock","unlock","beep","scan","resetstats","
 function renderLog(hostId,keep,empty,withMoves){
   const host=$(hostId);
   if(!host) return;
-  const esc=t=>String(t==null?"":t).replace(/[<>&]/g,"");
+  const esc=escHtml;   // one escaper for the page; the local strippers dropped characters instead
   const rows=commands.filter(c=>c.delivered)
     .filter(c=>keep(String(c.command||"").split(" ")[0].toLowerCase()))
     .map(c=>({t:c.delivered||c.queued,cmd:c}));
@@ -1362,7 +1403,7 @@ function renderChanges(){
 function renderBanner(){
   const host=$("bmeta");
   if(!host) return;
-  const esc=t=>String(t==null?"":t).replace(/[<>&]/g,"");
+  const esc=escHtml;   // one escaper for the page; the local strippers dropped characters instead
   const d=devices[0]||{};
   const fact=(k,v,cls)=>`<div class="fact ${cls||""}"><span class="k">${k}</span><span class="v">${v}</span></div>`;
   const st=parseStatus(d.status);

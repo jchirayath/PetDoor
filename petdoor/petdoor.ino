@@ -776,7 +776,7 @@ void printStatus(uint32_t nowMs) {
   Con.printf("  ble stack    : %s\r\n", BleScanner::stackName());
   Con.printf("  boot         : #%lu, last reset: %s\r\n",
                 static_cast<unsigned long>(g_bootCount), resetReasonName());
-  WifiLogger::printStatus(Serial);
+  WifiLogger::printStatus(Con);
   // Stack headroom, in bytes still unused at the worst moment so far. A task
   // sized much larger than its high-water mark is heap sitting idle; one
   // approaching zero is a crash waiting for the right input.
@@ -1107,7 +1107,15 @@ bool applyWakeSpec(const char *arg, String &msg) {
     msg = F("wake needs <ms>, or 0 to never send a wake press");
     return false;
   }
-  const uint32_t ms = strtoul(arg, nullptr, 10);
+  // The whole argument must be a number. strtoul alone reads "thirty" as 0,
+  // which is a VALID value here — "wake OFF", saved — so a typo at the
+  // console silently disabled the wake press instead of being refused.
+  char *end = nullptr;
+  const uint32_t ms = strtoul(arg, &end, 10);
+  if (end == arg || *end != '\0') {
+    msg = F("wake needs <ms>, or 0 to never send a wake press");
+    return false;
+  }
   if (!Actuator::setWakeIdleMs(ms)) {
     msg = F("wake rejected: 0 (off), or 5000-3600000 ms");
     return false;
@@ -1132,7 +1140,11 @@ bool applyRetrySpec(const char *args, String &msg) {
     msg = F("retry needs <minutes> <attempts>, e.g. 5 3");
     return false;
   }
-  if (!Actuator::setRetryPolicy(static_cast<uint32_t>(mins) * 60000UL,
+  // Range-checked BEFORE the casts: as uint8_t, 259 attempts became 3 and was
+  // accepted while the reply below said 259; as uint32_t ms, a huge minute
+  // count wrapped.
+  if (mins < 1 || mins > 1440 || tries < 1 || tries > 10 ||
+      !Actuator::setRetryPolicy(static_cast<uint32_t>(mins) * 60000UL,
                                 static_cast<uint8_t>(tries))) {
     msg = F("retry rejected: 1-1440 minutes, 1-10 attempts");
     return false;
@@ -1440,7 +1452,7 @@ void printTimingMenu() {
   Con.println(F("      one value sets both. With limit switches this is the deadline"));
   Con.println(F("      for arrival, and a travel that misses it is a STALL. Without"));
   Con.println(F("      them it is only a stopwatch, and will chime at a stuck door"));
-  Con.println(F("    calibrate        time both directions and adopt the result"));
+  Con.println(F("    calibrate        top-level 'C': time both directions, adopt them"));
   Con.println(F("      needs both switches and a maintenance window. Starts with a"));
   Con.println(F("      quiet period: if the door moves on its own, it says so"));
   Con.println(F("    wake 30000       idle time after which a wake press is sent, ms"));
@@ -1616,6 +1628,34 @@ void processTimingLine(char *line) {
       return;
     }
     Con.printf("\r\n[dwell] %s (saved on device).\r\n", msg.c_str());
+    g_entry = ENTRY_NONE;
+    return;
+  }
+  // `wake` and `retry` were in this menu's help long before this menu handled
+  // them: only the remote parser did, so typing the help's own example fell
+  // through to "give three values". Same helpers as the remote verbs, so the
+  // two channels cannot accept different things.
+  if ((strncmp(line, "wake", 4) == 0 && (line[4] == ' ' || line[4] == '\0')) ||
+      (strncmp(line, "retry", 5) == 0 && (line[5] == ' ' || line[5] == '\0'))) {
+    const bool isWake = line[0] == 'w';
+    const size_t len = isWake ? 4 : 5;
+    String msg;
+    const char *rest = line[len] ? line + len + 1 : nullptr;
+    const bool ok = isWake ? applyWakeSpec(rest, msg) : applyRetrySpec(rest, msg);
+    if (!ok) {
+      Con.printf("\r\n[dwell] %s\r\n", msg.c_str());
+      printTimingMenu();
+      return;
+    }
+    Con.printf("\r\n[dwell] %s (saved on device).\r\n", msg.c_str());
+    g_entry = ENTRY_NONE;
+    return;
+  }
+  if (strcmp(line, "calibrate") == 0) {
+    // Calibration drives the door, so it stays on the top-level `C` key and
+    // behind the same ALLOW_MANUAL_SERIAL_CONTROL gate as `o` and `x`.
+    Con.println(F("\r\n[dwell] calibration is the top-level 'C' key "
+                  "(after 'M'). Nothing changed."));
     g_entry = ENTRY_NONE;
     return;
   }
@@ -1913,7 +1953,9 @@ void handleMacEntryChar(int c) {
   if (c == '\r' || c == '\n') {
     if (g_macLineLen == 0) {
       // A bare Enter (or the \n of a \r\n pair) cancels rather than submits.
-      Con.println(F("\r\n[mac] cancelled, nothing changed."));
+      // Every submenu shares this handler, so the message names none of them:
+      // it used to say "[mac]" from inside the timing and schedule menus.
+      Con.println(F("\r\n[menu] cancelled, nothing changed."));
       g_entry = ENTRY_NONE;
       return;
     }
@@ -2013,7 +2055,7 @@ void handleSerial(uint32_t nowMs) {
         Con.println(F("[cmd] worst sample gap."));
         break;
       case 'l':
-        EventLog::dump(Serial);
+        EventLog::dump(Con);
         break;
       case 'u':
         WifiLogger::requestFlushNow();
@@ -2025,7 +2067,7 @@ void handleSerial(uint32_t nowMs) {
         WifiLogger::closeOtaWindow();
         break;
       case 'L':
-        EventLog::dumpCsv(Serial);
+        EventLog::dumpCsv(Con);
         break;
       case 'm':
         g_entry = ENTRY_MAC;
@@ -2111,7 +2153,7 @@ void handleSerial(uint32_t nowMs) {
         // claiming something untrue. Refused rather than silently winning.
         if (g_override) {
           Con.println(F("[cal] refused: this door is under MANUAL control. "
-                        "`door auto` first — calibration moves the door."));
+                        "Press 'O' first — calibration moves the door."));
           Chime::play(CHIME_REFUSED);
           break;
         }
@@ -4145,12 +4187,12 @@ bool applyRemoteCommand(const char *line, String &result) {
       Actuator::request(target, SRC_REMOTE, millis(), /*force=*/true);
       if (want == 1) {
         result = "HELD OPEN — nothing automatic will close it. The beacon, the "
-                 "close dwell and the schedule are all inert until `unlock`";
+                 "close dwell and the schedule are all inert until `door auto` or `unlock`";
       } else {
         // Loudest message this command can produce, and deliberately so: this
         // is the state that can shut an animal out indefinitely.
         result = "HELD CLOSED — an animal OUTSIDE CANNOT GET IN, and nothing "
-                 "will correct that until `unlock`. Nothing automatic will "
+                 "will correct that until `door auto` or `unlock`. Nothing automatic will "
                  "open it";
       }
       return true;
@@ -4452,7 +4494,7 @@ void controlTask(void *) {
     if (g_entry == ENTRY_NONE && BleScanner::discoverEnabled() &&
         (now - g_lastDiscoverDumpMs) >= DISCOVER_DUMP_INTERVAL_MS) {
       g_lastDiscoverDumpMs = now;
-      BleScanner::dumpTable(Serial, now);
+      BleScanner::dumpTable(Con, now);
     }
 
     if (g_entry == ENTRY_NONE && g_calibrate && (now - g_lastCalibrateMs) >= CALIBRATE_INTERVAL_MS) {

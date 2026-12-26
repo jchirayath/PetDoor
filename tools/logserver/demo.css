@@ -134,7 +134,22 @@ footer{color:var(--ink-3); font-size:12px; text-align:center; padding-block:4px}
 /* The panel bodies were sitting flush to the card edge while their headers
    were inset by 18px. Invisible while the content was buttons; obvious the
    moment the buttons gained labels to misalign against. */
-#controls,#settings{padding:16px 18px}
+#controls,#settings,#schedule,#voice{padding:16px 18px}
+/* The same flush-edge fault, for every note that follows a table: a
+   .tablewrap is edge to edge on purpose, so the note under it has no body to
+   inherit an inset from. */
+section > .note{padding:0 18px 14px}
+#voice .tablewrap{margin:0 -18px}
+/* ONE input style, the settings form's. The control panel and the schedule
+   used to render browser-default white boxes on a dark page, beside dark ones
+   on the next tab. */
+#controls input[type=number],#schedule input[type=number],#schedule input[type=time]{
+  font:inherit;font-size:13px;font-family:var(--f-mono);font-variant-numeric:tabular-nums;
+  background:var(--sunk);color:var(--ink);border:1px solid var(--line);
+  border-radius:6px;padding:6px 8px;color-scheme:light dark}
+#controls input:focus,#schedule input:focus{outline:2px solid var(--in);outline-offset:1px}
+#mt-hours{width:5.5em}
+#schedtz{width:6.5em}
 #controls .queued{margin-left:-4px;margin-right:-4px}
 /* ONE ROW PER GROUP, label beside its controls.
 
@@ -316,7 +331,7 @@ button[disabled]:hover{border-color:var(--line);background:none;filter:none}
 tr.by-alexa td:first-child{box-shadow:inset 3px 0 0 var(--src-alexa)}
 tr.by-google td:first-child{box-shadow:inset 3px 0 0 var(--src-google)}
 #voice h3{font-size:13px;margin:4px 0 8px;color:var(--ink-2)}
-#voice .head{margin-top:18px}
+#voice .head{margin-top:18px;padding-left:0;padding-right:0}
 .vfilter{display:inline-flex;gap:4px;margin-left:auto}
 .vfilter button{padding:2px 8px;font-size:11.5px}
 .vfilter button.on{color:var(--in);border-color:var(--in)}
