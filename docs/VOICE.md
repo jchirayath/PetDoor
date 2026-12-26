@@ -90,8 +90,9 @@ Caddy strips from the request and then sets from oauth2-proxy.
   client-sent copy and sets it itself, but a basic-auth nginx does neither, so
   there anyone past the proxy could claim any name. The list means the claim
   still has to be a name you chose to trust with the door.
-- **Revoking a person's last link cancels their timers**, and a timer whose
-  owner has no live link when it falls due is refused rather than run.
+- **A timer belongs to the link that set it.** Revoking or replacing that
+  link cancels it, and when it falls due it is refused unless that link is
+  still live and its person still on the list.
 - **A link ends after `PETDOOR_VOICE_LINK_DAYS`** (default 180, 1 to 365): the
   refresh is refused and the app asks the person to link again.
 - **One link per person per platform.** Linking again replaces the old one, and
