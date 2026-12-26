@@ -277,6 +277,16 @@ SOURCES = {"alexa": "Alexa", "alexa-skill": "the Pet Door skill on Alexa",
            "alexa-timer": "a timer set through Alexa", "google": "Google Home",
            "dashboard": "the dashboard", "server": "the server"}
 VOICE_LOG_KEEP = 5000
+# Rows nobody authenticated for (a forged token, an unlinked speaker) are
+# capped separately: anyone on the internet can make them, and they must not
+# be able to push a real person's history out of the log.
+VOICE_LOG_ANON_KEEP = 200
+_CTRL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+
+
+def _clean(text, n):
+    """One printable line: a request cannot forge a log line, or a column."""
+    return _CTRL.sub(" ", str(text if text is not None else ""))[:n]
 
 
 def record(platform, kind, detail, who=None, ok=True, now=None):
@@ -284,16 +294,23 @@ def record(platform, kind, detail, who=None, ok=True, now=None):
 
     `kind` is one of: command, timer, query, link, report, refused."""
     now = int(now or time.time())
+    detail = _clean(detail, 300)
+    who = _clean(who, 120) or None
     _log(f"[{platform}] {kind}{'' if ok else ' (FAILED)'}: {detail}"
          + (f" ({who})" if who else ""))
     try:
         with _S.db() as conn:
             cur = conn.execute("INSERT INTO voice_log(at,platform,kind,who,detail,ok) "
                                "VALUES(?,?,?,?,?,?)",
-                               (now, platform, kind, who, str(detail)[:300], 1 if ok else 0))
-            if cur.lastrowid and cur.lastrowid % 100 == 0:
-                conn.execute("DELETE FROM voice_log WHERE id <= ?",
-                             (cur.lastrowid - VOICE_LOG_KEEP,))
+                               (now, platform, kind, who, detail, 1 if ok else 0))
+            if who is None:
+                conn.execute("DELETE FROM voice_log WHERE who IS NULL AND id NOT IN "
+                             "(SELECT id FROM voice_log WHERE who IS NULL "
+                             "ORDER BY id DESC LIMIT ?)", (VOICE_LOG_ANON_KEEP,))
+            elif cur.lastrowid and cur.lastrowid % 100 == 0:
+                conn.execute("DELETE FROM voice_log WHERE who IS NOT NULL AND id NOT IN "
+                             "(SELECT id FROM voice_log WHERE who IS NOT NULL "
+                             "ORDER BY id DESC LIMIT ?)", (VOICE_LOG_KEEP,))
     except Exception as exc:                            # noqa: BLE001
         # The log must never be the reason a door does not open.
         _log(f"could not record that: {exc}")
@@ -302,10 +319,15 @@ def record(platform, kind, detail, who=None, ok=True, now=None):
 def recent_activity(limit=80):
     if _S is None:
         return []
+    # Anonymous refusals get at most a quarter of the view, so a burst of
+    # forged requests cannot hide what a real person did.
+    q = "SELECT id,at,platform,kind,who,detail,ok FROM voice_log WHERE who IS {} NULL " \
+        "ORDER BY id DESC LIMIT ?"
     with _S.db() as conn:
-        return [dict(r) for r in conn.execute(
-            "SELECT id,at,platform,kind,who,detail,ok FROM voice_log "
-            "ORDER BY id DESC LIMIT ?", (int(limit),))]
+        rows = [dict(r) for r in conn.execute(q.format("NOT"), (int(limit),))]
+        rows += [dict(r) for r in conn.execute(q.format(""), (max(int(limit) // 4, 1),))]
+    rows.sort(key=lambda r: r["id"], reverse=True)
+    return rows[:int(limit)]
 
 
 # ------------------------------------------------------------------ the door
@@ -964,7 +986,8 @@ def alexa(body, now=None):
     eid = (d.get("endpoint") or {}).get("endpointId")
     link, why = resolve(alexa_token_of(d), "alexa", now)
     if link is None:
-        record("server", "refused", f"Alexa {ns}.{name}: {why} token", None, False, now)
+        record("server", "refused", f"Alexa {_clean(ns, 40)}.{_clean(name, 40)}: "
+               f"{why} token", None, False, now)
         return alexa_error("EXPIRED_AUTHORIZATION_CREDENTIAL" if why == "expired"
                            else "INVALID_AUTHORIZATION_CREDENTIAL",
                            "this link is not valid; link the skill again", corr, eid)
@@ -1340,7 +1363,7 @@ def ask(body, now=None):
         return {"version": "1.0", "response": {}}
     link, _why = resolve(custom_token_of(body), "alexa", now)
     if link is None:
-        record("server", "refused", f"Pet Door skill {kind}: not linked ({_why})",
+        record("server", "refused", f"Pet Door skill {_clean(kind, 40)}: not linked ({_why})",
                None, False, now)
         return say(LINK_CARD, card={"type": "LinkAccount"})
     who = link["who"]
@@ -1729,6 +1752,12 @@ TIMERS_PATH = "/api/voice/timers"
 
 def _timers_post(h):
     """Cancel one voice timer, or all of them, from the dashboard."""
+    # The same gate as every other control on the page. Cancelling only ever
+    # removes an action, but "the dashboard cannot change what the door does
+    # unless web control is on" is a rule worth keeping without exceptions.
+    if not getattr(_S, "ALLOW_WEB_CONTROL", False):
+        return h._json(403, {"ok": False, "error":
+            "web control is off; start the server with --allow-web-control"})
     bad = h._csrf_problem()
     if bad:
         return h._json(403, {"ok": False, "error": f"rejected: {bad}"})

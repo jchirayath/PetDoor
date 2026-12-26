@@ -1316,9 +1316,10 @@ function renderVoice(){
     +voiceTimers.map(t=>`<tr><td class="mono">${stamp(t.due)}</td>`
       +`<td>${escHtml(VOICE_ACTION[t.action]||t.action)}</td>`
       +`<td>${srcChip("alexa-skill",t.who)}${whoLine(t.who)}</td>`
-      +`<td data-u="ta-r"><button class="b-quiet" data-timer="${+t.id}">Cancel</button></td></tr>`).join("")
+      +`<td data-u="ta-r">${controlOn?`<button class="b-quiet" data-timer="${+t.id}">Cancel</button>`:""}</td></tr>`).join("")
     +'</tbody></table></div>'
-    +(voiceTimers.length>1?`<p><button class="b-quiet" data-timer="all">Cancel all ${voiceTimers.length}</button></p>`:"");
+    +(controlOn&&voiceTimers.length>1?`<p><button class="b-quiet" data-timer="all">Cancel all ${voiceTimers.length}</button></p>`:"")
+    +(controlOn?"":`<p class="note">Web control is off, so timers are cancelled by voice here: "Alexa, ask Pet Door to cancel the timers".</p>`);
   out+=`<p class="note">A timer runs only if the door has checked in within the hour, and is dropped if the server finds it more than fifteen minutes late.</p>`;
   const keep=a=>voiceFilter==="all"||(voiceFilter==="acts"?["command","timer","refused"].includes(a.kind):!a.ok);
   const rows=voiceLog.filter(keep).slice(0,40);
