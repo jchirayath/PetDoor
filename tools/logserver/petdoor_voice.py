@@ -464,6 +464,8 @@ def pending_timers(device=None):
 
 
 def all_pending_timers():
+    if _S is None:      # as recent_activity(): the events page must not 500
+        return []
     with _S.db() as conn:
         return [dict(r) for r in conn.execute(
             "SELECT id,device,action,due,who,via FROM timers WHERE fired IS NULL "

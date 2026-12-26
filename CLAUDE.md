@@ -33,10 +33,26 @@ filters, the hysteresis state machine and both `millis()`-wrap cases) and
 `sensor_verdict.h` (both sensor-health decision tables). `tests/server/run.sh`
 adds 211 on the log server's alerting.
 
+**`tests/run.sh` runs every suite and prints one issue list** — run it rather
+than the suites one at a time. Besides host and server it runs `tests/sim/`: the
+real `door`, `actuator`, `position`, `vibration`, `proximity`, `eventlog`,
+`maintenance` and `schedule` modules against a model of the reference door
+(`tests/sim/plant.*`, numbers from the measurements below), ~216 checks; and
+`tests/server/test_e2e.py`, which uploads the simulated door's real event log to
+the real server over HTTP, has the firmware's own verifier judge the server's
+signed command reply, and catches the mail in a local SMTP sink.
+
+**`tests/KNOWN_ISSUES.md` is the one list of what the tests show to be wrong.**
+A failure listed there is reported but does not fail the run; an unlisted one
+does, and so does a listed one that has stopped failing — a fix deletes its row
+in the same change. Never add a row just to make a run green.
+
 What is left untested needs a chip, a radio or a relay, and that is the honest
 boundary rather than a backlog — see `docs/PARKING_LOT.md`. The rule for extending
 it: **if logic can be lifted out of the hardware path, lift it and test it.**
-`sensor_verdict.h` exists for that reason and nothing else.
+`sensor_verdict.h`, `door_policy.h` and `wire_auth.*` exist for that reason and
+nothing else. `tests/sim/sim_door.cpp` mirrors `controlTask()`'s order by hand
+because the sketch cannot be compiled off the chip — change one, change both.
 
 Then compile — for both stacks:
 
@@ -452,6 +468,8 @@ the folder name and `petdoor.ino` in sync or Arduino IDE stops recognising it.
 | `schedule.*` | Time windows in which the beacon may not open the door. Inert without a clock |
 | `vibration.*` | Optional sensor answering "did it START moving", by counting edges in an ISR |
 | `sensor_verdict.h` | The sensor-health decisions as pure functions, so they can be host-tested. No Arduino, no config.h, no globals |
+| `door_policy.h` | Which gate stops the beacon (`decideDoor`), whether WiFi may have the antenna (`uploaderIdle`), whether a reed saw an uncommanded travel. Pure, same rules as `sensor_verdict.h` |
+| `wire_auth.*` | HMAC signing of uploads, the verdict on a server reply, splitting it into commands. No radio; `wifi_logger.cpp` does the talking |
 
 ## The bug this project exists to fix
 
@@ -488,7 +506,9 @@ comment above it explains why; keep the comment with the code.
 5. **Never actuate before the beacon has been heard once since boot.** A dead
    beacon battery must not read as "absent" and shut the door.
 6. **Never close during `BOOT_GRACE_MS`.** A power blip must not slam the door
-   on an animal standing in it.
+   on an animal standing in it. The grace is a LATCH (`noteClock()` in
+   `door.h`), not `nowMs < BOOT_GRACE_MS`: `millis()` wraps at 49.7 days, and
+   the bare comparison refused every close for 30 s of each wrap.
 7. **Relays are interlocked.** `DoorController::pulse()` always releases the
    opposite relay and waits `DIRECTION_CHANGE_GAP_MS` first. Both relays
    energised at once is a short across the motor's direction contacts.
@@ -533,6 +553,12 @@ comment above it explains why; keep the comment with the code.
     `CLOSE_RETRY_LIMIT`, and after the cap the door stays open and says so on
     the console, in the log, on the LED and in the uploaded status line. A door
     that silently stopped trying is worse than one that is visibly open.
+    **The fail-open reversal is forced but is not a person**, so it must not
+    reset the budget: `request()` gives the budget back only for a forced
+    request whose source is not `SRC_FAILSAFE`. Before that check the reversal
+    after the final stall erased the give-up on the next tick, and the door kept
+    driving onto the obstruction every five minutes indefinitely (tests/sim,
+    DOOR-1).
 15. **A failed attempt does not move the belief.** `OUT_NO_MOVE` leaves it
     alone; `OUT_STALLED` sets it to `UNKNOWN`. Only an arrival commits.
     Recording a close that never happened is what made the *next* close a
@@ -610,6 +636,17 @@ comment above it explains why; keep the comment with the code.
     in general: the flap is a motorised vertical panel, so wind cannot blow it
     shut and an animal cannot push it. On a door where that is untrue, a gust
     would silently stop the door working. Say so before copying the rule.
+
+    **An uncommanded CLOSE with the collar PRESENT does not take control** —
+    `uncommandedTakesControl()` in `door_policy.h`. Same asymmetry as invariant
+    19: a wrong seizure after a close leaves the door shut against the animal
+    standing at it, with nothing automatic to reopen it. And it is not a
+    hypothetical person: the vendor controller's own auto-close (F2) produces
+    exactly that reading, and before this rule it shut an animal out until
+    `door auto` (tests/sim, DOOR-2). With that vendor mode left on, the door
+    now cycles — controller closes, beacon reopens — and every close mails as
+    `UNCOMMANDED`; that is the evidence to go and switch the mode off. An
+    uncommanded OPEN, and a close with the collar away, still seize.
 
     **Only a MEASURED uncommanded travel takes control — an INFERRED one does
     not**, and the asymmetry is deliberate. `updatePosition()` calls

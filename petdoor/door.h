@@ -86,6 +86,13 @@ class DoorController {
   // the beacon thrashing the motor, and never overrides the boot grace.
   ActuationResult check(DoorState target, uint32_t nowMs, bool force);
 
+  // Tell the controller the time, so the boot grace can end for good. Called
+  // every control tick (by Actuator::tick) as well as from check(), because
+  // the grace is a fact about uptime, and a door that requested nothing in its
+  // first thirty seconds must still not refuse a close after a millis() wrap.
+  void noteClock(uint32_t nowMs);
+  bool inBootGrace() const { return !bootGraceOver_; }
+
   // One interlocked press of the button for `direction`. Blocks for the pulse
   // width and no longer. Changes NOTHING about what the door believes: a press
   // is not an arrival, and on this hardware it is not even reliably a
@@ -242,6 +249,8 @@ class DoorController {
   bool lockedOut(uint32_t nowMs) const;
 
   DoorState state_ = DOOR_UNKNOWN;
+  // Set once uptime has passed BOOT_GRACE_MS, and only cleared by begin().
+  bool bootGraceOver_ = false;
   uint32_t lastActuationMs_ = 0;
   bool hasActuated_ = false;
   uint32_t lastPressMs_ = 0;

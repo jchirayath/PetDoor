@@ -45,6 +45,7 @@
 #include "config.h"
 #include "console.h"
 #include "door.h"
+#include "door_policy.h"
 #include "eventlog.h"
 #include "maintenance.h"
 #include "position.h"
@@ -2719,10 +2720,8 @@ void updatePosition(uint32_t nowMs) {
   // simply had not looked. It must be at a DIFFERENT end now. And no travel may
   // have resolved in the last few seconds, because a reed that makes just after
   // a travel was given up on is that travel arriving late, not a mystery.
-  const bool uncommanded =
-      from != DOOR_UNKNOWN && from != seen &&
-      (g_lastTravelEndedMs == 0 ||
-       (nowMs - g_lastTravelEndedMs) > UNCOMMANDED_SETTLE_MS);
+  const bool uncommanded = isUncommanded(from, seen, g_lastTravelEndedMs, nowMs,
+                                         UNCOMMANDED_SETTLE_MS);
 
   if (g_door.observePosition(seen)) {
     if (uncommanded) {
@@ -2734,13 +2733,22 @@ void updatePosition(uint32_t nowMs) {
       EventLog::record(LOG_UNCOMMANDED, static_cast<uint8_t>(seen),
                        g_tracker.filteredRssi());
       Chime::play(CHIME_UNCOMMANDED);
-      // A hand on the door counts as taking control of it. On THIS door that
-      // inference is safe: the flap is a motorised vertical panel, so wind
-      // cannot blow it shut and an animal cannot push it — an uncommanded
-      // travel is a person. On a door where that is not true this would be the
-      // wrong rule, because a gust would silently stop the door working; see
-      // docs/SAFETY.md.
-      enterOverride("the door was moved by hand", millis(), OVR_SRC_BY_HAND);
+      // A hand on the door counts as taking control of it — EXCEPT a close
+      // with the collar at the door, which door_policy.h's
+      // uncommandedTakesControl() explains: held shut, that is the one
+      // outcome that locks her out, and the vendor controller's own
+      // auto-close (F2) produces exactly it. On THIS door the inference is
+      // otherwise safe: the flap is a motorised vertical panel, so wind cannot
+      // blow it shut and an animal cannot push it. On a door where that is not
+      // true this would be the wrong rule; see docs/SAFETY.md.
+      if (uncommandedTakesControl(seen, g_tracker.isPresent())) {
+        enterOverride("the door was moved by hand", millis(), OVR_SRC_BY_HAND);
+      } else {
+        Con.println(F("[pos] !! The collar is at the door, so this does NOT take"));
+        Con.println(F("[pos] !! manual control: held shut, it could lock her out."));
+        Con.println(F("[pos] !! The beacon will reopen it. To keep it shut, use"));
+        Con.println(F("[pos] !! `x` or `lock close`."));
+      }
 #if PETDOOR_ENABLE_WIFI
       // Worth a radio burst of its own. A door moving by itself is the kind of
       // thing you want to find in the dashboard the same evening, not at the
@@ -2953,6 +2961,18 @@ void announceMovement(ActuationSource src, DoorState target) {
 void reportOutcome(const Actuator::Result &r) {
   const char *where = DoorController::stateName(r.target);
 
+  // A failure's own log rows — NO_MOVE, or STALLED and possibly GAVE_UP. Which
+  // rows is decided by Actuator::failureLogRows() so tests/sim can check the
+  // mapping; the announcements below are only prose and record nothing.
+  {
+    Actuator::LogRow rows[2];
+    const uint8_t n = Actuator::failureLogRows(r, rows);
+    for (uint8_t i = 0; i < n; i++) {
+      EventLog::record(rows[i].type, rows[i].detail, g_tracker.filteredRssi(),
+                       rows[i].extra);
+    }
+  }
+
   switch (r.outcome) {
     case Actuator::OUT_ARRIVED:
       Con.printf("[door] %s — ARRIVED, verified by the limit switch in %lu ms\r\n",
@@ -2991,8 +3011,6 @@ void reportOutcome(const Actuator::Result &r) {
       Con.println(F("[door] !! nothing is trapped, and the door is still where it was."));
       Con.println(F("[door] !! Try a longer 'pulse' first: 500 ms is swallowed by some"));
       Con.println(F("[door] !! controllers and 1000 ms is not."));
-      EventLog::record(LOG_NO_MOVEMENT, static_cast<uint8_t>(r.target),
-                       g_tracker.filteredRssi());
       Chime::play(CHIME_NO_MOVE);
       break;
 
@@ -3001,8 +3019,6 @@ void reportOutcome(const Actuator::Result &r) {
                     where);
       Con.println(F("[door] !! An obstruction, a jam, or a controller that stopped"));
       Con.println(F("[door] !! partway. The door's position is now UNKNOWN."));
-      EventLog::record(LOG_STALLED, static_cast<uint8_t>(r.target),
-                       g_tracker.filteredRssi(), static_cast<int16_t>(r.flags));
       if (r.target == DOOR_CLOSED) {
         // The one place the firmware reverses a command of its own. Said out
         // loud because it is the most important thing this door ever does.
@@ -3014,7 +3030,6 @@ void reportOutcome(const Actuator::Result &r) {
                         r.attempt);
           Con.println(F("[door] !! will stay OPEN until somebody clears the way and"));
           Con.println(F("[door] !! presses 'x', or sends `door close`."));
-          EventLog::record(LOG_GAVE_UP, r.attempt, g_tracker.filteredRssi());
         } else {
           Con.printf("[door] !! next attempt in %lu min (attempt %u of %u).\r\n",
                         static_cast<unsigned long>(Actuator::retryDelayMs() / 60000UL),
@@ -3132,13 +3147,11 @@ void reportOutcome(const Actuator::Result &r) {
   g_lastTravelEndedMs = millis();
   if (g_lastTravelEndedMs == 0) g_lastTravelEndedMs = 1;   // 0 means "never"
 
-  const bool committed = (r.outcome == Actuator::OUT_ARRIVED ||
-                          r.outcome == Actuator::OUT_ASSUMED ||
-                          r.outcome == Actuator::OUT_UNTIMED);
+  Actuator::LogRow commitRow;
+  const bool committed = Actuator::commitLogRow(r, commitRow);
   if (committed) {
-    EventLog::record(r.target == DOOR_OPEN ? LOG_OPEN : LOG_CLOSE,
-                     static_cast<uint8_t>(r.source), g_tracker.filteredRssi(),
-                     static_cast<int16_t>(r.flags));
+    EventLog::record(commitRow.type, commitRow.detail, g_tracker.filteredRssi(),
+                     commitRow.extra);
   }
 
 #if PETDOOR_ENABLE_WIFI
@@ -3641,43 +3654,56 @@ void clearOverride(uint32_t nowMs) {
 }
 
 void driveDoor(uint32_t nowMs) {
-  // Maintenance mode: the door listens but does not act. Checked before
-  // everything else, and it blocks BOTH directions — unlike the lock below,
-  // which deliberately still lets a locked door close when the beacon leaves.
-  // That distinction is the point: somebody calibrating is standing at the door
-  // holding the collar, and a door that shuts on them is both useless for
-  // measurement and unsafe. The window expires by itself; see maintenance.h.
-  if (Maintenance::active(nowMs)) return;
-
-  // Held in a position: same rule as maintenance above, and for the same
-  // reason — the door listens but does not act. Unlike maintenance this does
-  // not expire, so it is the one state that can outlast a reboot and a
-  // brownout. Checked here rather than inside the open and close paths so that
-  // adding a future automatic trigger cannot accidentally bypass it.
-  if (g_override) return;
-
-  // Never operate the door without a configured beacon.
-  if (!BleScanner::isConfigured()) return;
-
-  // Never operate the door until the beacon has been heard at least once since
-  // boot. Otherwise a beacon with a flat battery would read as "absent" and the
-  // door would close and stay shut.
-  if (!BleScanner::targetEverSeen()) return;
-
-  // The resulting state change is announced by reportTransitions(), which also
-  // covers the manual `o` / `x` pulses. Reporting in one place keeps a single
-  // line per change rather than one here and another there.
-  // The lock: proximity may not open the door. Checked before anything else
-  // because it is the strongest statement about what this door is allowed to
-  // do — but note it gates only the OPEN path below. A locked door that is
-  // open still closes normally when the beacon goes away.
-  // A schedule is an ADDITIONAL reason to refuse, never a reason to permit:
-  // `lock` set by hand stays absolute. An unset clock yields false here rather
-  // than applying windows to a guessed time — see schedule.h.
+  // WHICH gate applies is decided in door_policy.h, as a pure function, so the
+  // ordering can be tested without a door — see tests/sim/test_policy.cpp. What
+  // stays here is everything with a side effect: the chimes, the console, the
+  // log, and the "said it once" latches. The reasons for each gate:
+  //
+  // Maintenance mode: the door listens but does not act, in BOTH directions —
+  // unlike the lock, which deliberately still lets a locked door close when the
+  // beacon leaves. Somebody calibrating is standing at the door holding the
+  // collar, and a door that shuts on them is both useless for measurement and
+  // unsafe. The window expires by itself; see maintenance.h.
+  //
+  // Manual control: same rule, same reason. Unlike maintenance it does not
+  // expire, so it is the one state that can outlast a reboot and a brownout.
+  // Checked once, ahead of both directions, so that adding a future automatic
+  // trigger cannot accidentally bypass it.
+  //
+  // No beacon configured, or not heard once since boot: never operate. A beacon
+  // with a flat battery would otherwise read as "absent" and the door would
+  // close and stay shut.
+  //
+  // The lock and a schedule: proximity may not OPEN the door. A locked door
+  // that is open still closes normally when the beacon goes away. A schedule
+  // is an ADDITIONAL reason to refuse, never a reason to permit, and an unset
+  // clock yields false rather than applying windows to a guessed time.
+  //
+  // The resulting state change is announced by reportOutcome() when the travel
+  // resolves. Reporting in one place keeps a single line per change.
   uint8_t schedWindow = 0;
   const bool schedLocked = Schedule::lockedNow(EventLog::haveEpoch(),
                                                EventLog::epochNow(), &schedWindow);
-  if ((g_locked || schedLocked) && g_tracker.isPresent()) {
+  DoorPolicyInputs in;
+  in.maintenance = Maintenance::active(nowMs);
+  in.manual = g_override;
+  in.configured = BleScanner::isConfigured();
+  in.everSeen = BleScanner::targetEverSeen();
+  in.locked = g_locked;
+  in.scheduled = schedLocked;
+  in.present = g_tracker.isPresent();
+  in.holdActive = manualHoldActive(nowMs);
+  const DoorVerdict verdict = decideDoor(in);
+
+  // Inert verdicts return BEFORE the lock latch below is touched, exactly as
+  // the inline checks did: a door in maintenance must not re-arm the "locked"
+  // announcement just because the window happened to be open.
+  if (verdict == DV_MAINTENANCE || verdict == DV_MANUAL ||
+      verdict == DV_UNCONFIGURED || verdict == DV_NEVER_HEARD) {
+    return;
+  }
+
+  if (verdict == DV_REFUSED_LOCKED) {
     // Say so, once per arrival. Someone standing at a locked door with the
     // collar in their hand cannot tell "locked" from "broken", and that is
     // exactly the moment they start taking the thing apart. Edge-triggered:
@@ -3714,14 +3740,14 @@ void driveDoor(uint32_t nowMs) {
   // if the beacon turns up mid-hold the door is already open, and a manual `x`
   // must never be able to keep the door shut against an animal walking up to
   // it. Holding open is the safe failure; holding closed is not.
-  if (!g_tracker.isPresent() && manualHoldActive(nowMs)) return;
+  if (verdict == DV_HELD) return;
 
   // Remembers the last refusal that was logged, so a condition holding for
   // minutes produces one entry rather than ten a second. Reset on success, or
   // the next genuine instance of the same refusal would be swallowed.
   static ActuationResult lastLogged = ACT_DONE;
 
-  const DoorState want = g_tracker.isPresent() ? DOOR_OPEN : DOOR_CLOSED;
+  const DoorState want = (verdict == DV_WANT_OPEN) ? DOOR_OPEN : DOOR_CLOSED;
   const ActuationResult r = Actuator::request(want, SRC_BEACON, nowMs, /*force=*/false);
   if (r == ACT_DONE) {
     lastLogged = ACT_DONE;
@@ -4404,10 +4430,10 @@ void controlTask(void *) {
     // calls in on the 30-minute heartbeat instead of every 5 — it goes
     // half-deaf to commands at exactly the moment the only way to release it
     // is to send it one. Found on a door held open that stopped answering.
-    const bool idle = (Maintenance::active(now) || g_override ||
-                       (!g_tracker.isPresent() && g_door.state() != DOOR_OPEN &&
-                        g_entry == ENTRY_NONE && !WifiLogger::otaWindowOpen())) &&
-                      !Actuator::busy();
+    const bool idle = uploaderIdle(Maintenance::active(now), g_override,
+                                   g_tracker.isPresent(), g_door.state() == DOOR_OPEN,
+                                   g_entry != ENTRY_NONE, WifiLogger::otaWindowOpen(),
+                                   Actuator::busy());
 #if PETDOOR_ENABLE_WIFI
     static uint32_t lastStatusMs = 0;
     if (now - lastStatusMs >= 5000) {

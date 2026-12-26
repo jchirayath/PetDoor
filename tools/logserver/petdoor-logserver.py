@@ -264,11 +264,11 @@ def db():
     return conn
 
 
-def init_db():
-    with db() as conn:
-        conn.executescript("""
-        CREATE TABLE IF NOT EXISTS settings (k TEXT PRIMARY KEY, v TEXT NOT NULL);
-        CREATE TABLE IF NOT EXISTS events (
+def _events_ddl(name):
+    """The events table, in one place: init_db() creates it and migrate()
+    rebuilds older databases into it, and the two must never drift."""
+    return """
+        CREATE TABLE IF NOT EXISTS """ + name + """ (
             device   TEXT NOT NULL,
             epoch    INTEGER NOT NULL,
             uptime   INTEGER NOT NULL,
@@ -289,9 +289,24 @@ def init_db():
             src      INTEGER NOT NULL DEFAULT 0,
             -- The door has no unique event id, so identity is the tuple that
             -- cannot repeat for one device: which boot, how far into it, what
-            -- happened. Re-uploading the same ring is therefore idempotent.
-            PRIMARY KEY (device, boot, uptime, type)
-        );
+            -- happened — and WHICH one of that kind. `detail` is in the key
+            -- because uptime is whole seconds: two different sensor faults on
+            -- one tick, or MANUAL taken and released within a second, are two
+            -- events, and without it the second was silently dropped and never
+            -- mailed (tests/server/test_e2e.py, SRV-1). Re-uploading the same
+            -- ring is still idempotent: its rows are byte-identical.
+            PRIMARY KEY (device, boot, uptime, type, detail)
+        );"""
+
+
+EVENT_COLUMNS = "device,epoch,uptime,boot,type,detail,rssi,received,src"
+
+
+def init_db():
+    with db() as conn:
+        conn.executescript("""
+        CREATE TABLE IF NOT EXISTS settings (k TEXT PRIMARY KEY, v TEXT NOT NULL);
+        """ + _events_ddl("events") + """
         CREATE INDEX IF NOT EXISTS events_epoch ON events(epoch);
         -- One row per door: what it is running and when it last called in.
         -- Reboots are the number the door itself counts, so a climbing value
@@ -1155,6 +1170,34 @@ def migrate():
         # NULL on rows from before this column, read as "not recorded".
         _ensure_column(conn, "commands", "source", "TEXT")
         _ensure_column(conn, "commands", "who", "TEXT")
+    _rekey_events_with_detail()
+
+
+def _rekey_events_with_detail():
+    """Put `detail` into the events key on a database created before it was.
+
+    SQLite cannot change a primary key in place, so the table is rebuilt: new
+    table, copy, drop, rename — inside one transaction, so a failure part way
+    leaves the old table exactly as it was. Every existing row is unique under
+    the old key, so it is unique under the wider one and nothing is lost.
+    Idempotent: a database already keyed this way is left alone.
+    """
+    with db() as conn:
+        key = [r["name"] for r in sorted(conn.execute("PRAGMA table_info(events)"),
+                                         key=lambda r: r["pk"]) if r["pk"]]
+        if "detail" in key:
+            return
+        before = conn.execute("SELECT COUNT(*) FROM events").fetchone()[0]
+    with db() as conn:
+        conn.executescript(
+            "BEGIN;" + _events_ddl("events_rekeyed") +
+            f"INSERT INTO events_rekeyed({EVENT_COLUMNS}) SELECT {EVENT_COLUMNS} FROM events;"
+            "DROP TABLE events;"
+            "ALTER TABLE events_rekeyed RENAME TO events;"
+            "CREATE INDEX IF NOT EXISTS events_epoch ON events(epoch);"
+            "COMMIT;")
+        after = conn.execute("SELECT COUNT(*) FROM events").fetchone()[0]
+    print(f"  migrated events: key now includes detail ({before} rows -> {after})")
 
 
 def get_key():
@@ -2223,8 +2266,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path.startswith("/export.csv"):
             with db() as conn:
                 rows = conn.execute("SELECT * FROM events ORDER BY epoch, boot, uptime").fetchall()
-            csv = "epoch,uptime_s,boot,event,detail,rssi\n" + "".join(
-                f'{r["epoch"]},{r["uptime"]},{r["boot"]},{r["type"]},{r["detail"]},{r["rssi"]}\n'
+            # Seven columns, the same as the door uploads. The six-column export
+            # dropped src — the verified and failsafe flags, who took manual
+            # control, an inferred move's duration — so a log taken off the
+            # server said less than the door had (SRV-2). The portal's parser
+            # reads six columns or more, so the seventh costs it nothing.
+            csv = "epoch,uptime_s,boot,event,detail,rssi,src\n" + "".join(
+                f'{r["epoch"]},{r["uptime"]},{r["boot"]},{r["type"]},{r["detail"]},'
+                f'{r["rssi"]},{r["src"]}\n'
                 for r in rows)
             return self._send(200, csv, "text/csv; charset=utf-8")
         if path == "/health":
