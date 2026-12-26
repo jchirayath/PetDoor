@@ -121,6 +121,12 @@ def init_tables():
         );
         CREATE INDEX IF NOT EXISTS timers_due ON timers(due);
         """)
+        # The link that set each timer. A timer is that LINK's authority, not
+        # merely its person's: revoking a compromised Alexa link must take its
+        # timers with it even while the same person still has Google linked.
+        cols = [r[1] for r in conn.execute("PRAGMA table_info(timers)")]
+        if "link" not in cols:
+            conn.execute("ALTER TABLE timers ADD COLUMN link TEXT")
 
 
 # ------------------------------------------------------------------ settings
@@ -310,7 +316,7 @@ TIMER_LATE_S = 900
 TIMER_EVERY_S = 15
 
 
-def add_timer(action, due, who, via, now=None):
+def add_timer(action, due, who, via, now=None, link_id=None):
     """Schedule `action` for epoch `due`. Returns (ok, message)."""
     now = int(now or time.time())
     if action not in ACTIONS:
@@ -327,8 +333,8 @@ def add_timer(action, due, who, via, now=None):
                          "AND cancelled IS NULL", (dev,)).fetchone()[0]
         if n >= TIMERS_MAX:
             return False, f"there are already {n} timers waiting"
-        conn.execute("INSERT INTO timers(device,action,due,created,who,via) "
-                     "VALUES(?,?,?,?,?,?)", (dev, action, int(due), now, who, via))
+        conn.execute("INSERT INTO timers(device,action,due,created,who,via,link) "
+                     "VALUES(?,?,?,?,?,?,?)", (dev, action, int(due), now, who, via, link_id))
     _log(f"{via} for {who}: {ACTIONS[action]} scheduled for "
          f"{dt.datetime.fromtimestamp(due, tz()).isoformat(timespec='minutes')}")
     return True, "scheduled"
@@ -377,7 +383,7 @@ def fire_due(now=None):
             continue
         if now - t["due"] > TIMER_LATE_S:
             result = f"dropped: {(now - t['due']) // 60} min late"
-        elif not may_still_act(t["who"], now):
+        elif not may_still_act(t["who"], t.get("link"), now):
             # Asked again when it falls due, not only when it was set: a timer
             # must not outlive the standing of the person who set it.
             result = "refused: its owner is no longer allowed or no longer linked"
@@ -390,14 +396,20 @@ def fire_due(now=None):
     return done
 
 
-def may_still_act(who, now=None):
-    """Is `who` still allowed, and still holding a live link on any platform?"""
+def may_still_act(who, link_id, now=None):
+    """Is `who` still allowed, and is the link that set this timer still live?
+
+    A timer with no link (set from the command line, not by a voice) needs
+    only the person to be allowed."""
     now = now or time.time()
     if not allowed(who):
         return False
+    if link_id is None:
+        return True
     with _S.db() as conn:
-        links = conn.execute("SELECT created FROM voice_links WHERE who=?", (who,)).fetchall()
-    return any(not _link_expired(l, now) for l in links)
+        row = conn.execute("SELECT created FROM voice_links WHERE id=? AND who=?",
+                           (link_id, who)).fetchone()
+    return row is not None and not _link_expired(row, now)
 
 
 def timer_loop():
@@ -603,6 +615,10 @@ def exchange(form, basic=None, now=None):
                                     (rec["who"], client)).fetchall():
                 conn.execute("DELETE FROM voice_tokens WHERE link=?", (old["id"],))
                 conn.execute("DELETE FROM voice_links WHERE id=?", (old["id"],))
+                # The same person re-linking the same platform, through the
+                # sign-in again: their timers carry over to the new link.
+                conn.execute("UPDATE timers SET link=? WHERE link=? AND fired IS NULL "
+                             "AND cancelled IS NULL", (lid, old["id"]))
             conn.execute("INSERT INTO voice_links(id,who,client,created,refresh,agent_user) "
                          "VALUES(?,?,?,?,?,?)", (lid, rec["who"], client, int(now),
                                                  _digest(refresh), secrets.token_hex(16)))
@@ -643,17 +659,14 @@ def resolve(token, client, now=None):
 
 def revoke(link_id):
     with _S.db() as conn:
-        row = conn.execute("SELECT who FROM voice_links WHERE id=?", (link_id,)).fetchone()
         conn.execute("DELETE FROM voice_tokens WHERE link=?", (link_id,))
         n = conn.execute("DELETE FROM voice_links WHERE id=?", (link_id,)).rowcount
-        # Their timers go with their last link. fire_due() asks again anyway;
-        # this makes the cancellation visible in --timers rather than a refusal
-        # that only appears when the timer falls due.
-        if row and not conn.execute("SELECT 1 FROM voice_links WHERE who=?",
-                                    (row["who"],)).fetchone():
-            conn.execute("UPDATE timers SET cancelled=?, result=? WHERE who=? AND "
-                         "fired IS NULL AND cancelled IS NULL",
-                         (int(time.time()), "cancelled: link revoked", row["who"]))
+        # The link's timers go with it, whatever other links the person has.
+        # fire_due() asks again anyway; this makes the cancellation visible in
+        # --timers rather than a refusal that only appears when it falls due.
+        conn.execute("UPDATE timers SET cancelled=?, result=? WHERE link=? AND "
+                     "fired IS NULL AND cancelled IS NULL",
+                     (int(time.time()), "cancelled: link revoked", link_id))
     if n:
         _log(f"link {link_id} revoked")
     return bool(n)
@@ -893,7 +906,7 @@ def _now_phrase(action, st):
             "stays under manual control until you ask for automatic.")
 
 
-def _door_intent(action, intent, who, now):
+def _door_intent(action, intent, who, now, link_id=None):
     delay = _slot(intent, "delay")
     clock = _slot(intent, "time")
     day = _slot(intent, "date")
@@ -915,7 +928,7 @@ def _door_intent(action, intent, who, now):
         if due is None:
             return say(f"Sorry, {why}.")
         when = spoken_time(due, now)
-    ok, msg = add_timer(action, due, who, "Alexa", now)
+    ok, msg = add_timer(action, due, who, "Alexa", now, link_id=link_id)
     if not ok:
         return say(f"Sorry, {msg}.")
     return say(f"OK, the pet door will {_VERB[action]} {when}, within about five minutes "
@@ -973,7 +986,7 @@ def ask(body, now=None):
     name = intent.get("name")
     if name in ("OpenIntent", "CloseIntent", "AutoIntent"):
         return _door_intent({"OpenIntent": "open", "CloseIntent": "close",
-                             "AutoIntent": "auto"}[name], intent, who, now)
+                             "AutoIntent": "auto"}[name], intent, who, now, link["id"])
     if name == "StatusIntent":
         return say(status_phrase(now))
     if name == "TimersIntent":

@@ -301,6 +301,25 @@ def test_custom_and_timers():
     check(V.fire_due(now + 600) == [] and queued() == [], "and nothing fires")
     tok = link()["access_token"]
 
+    # The timer belongs to the LINK: revoking Alexa cancels Alexa's timers even
+    # while the same person still has Google linked.
+    link("google")
+    V.ask(custom("CloseIntent", tok, delay="PT10M"), now)
+    V.revoke(V.resolve(tok, "alexa")[0]["id"])
+    check(V.pending_timers() == [],
+          "revoking one platform's link cancels its timers despite another link")
+    V.ask(custom("CloseIntent", tok, delay="PT10M"), now)
+    check(V.pending_timers() == [], "and the revoked token can set no more")
+    tok = link()["access_token"]
+    V.ask(custom("CloseIntent", tok, delay="PT10M"), now)
+    tok = link()["access_token"]                       # re-link the same platform
+    ts = V.pending_timers()
+    check(len(ts) == 1, "re-linking the same platform keeps the person's timers")
+    check(V.fire_due(now + 600) and queued() == ["door close"],
+          "and they still fire, under the new link")
+    reset()
+    tok = link()["access_token"]
+
     r = V.ask(custom("StatusIntent", tok), now)
     check("closed" in speech(r) and "collar" in speech(r), f"status: {speech(r)!r}")
     r = V.ask(custom("OpenIntent", "forged"), now)
