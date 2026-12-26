@@ -455,6 +455,11 @@ def test_http():
     tid = ev["timers"][0]["id"]
     ctl = {"Content-Type": "application/json", "Host": "door.example",
            "X-Auth-Request-Email": "jacob@example.org"}
+    srv.ALLOW_WEB_CONTROL = False
+    st, _, _ = req("POST", "/api/voice/timers", json.dumps({"cancel": tid}),
+                   dict(ctl, **{"X-PetDoor-Control": "1"}))
+    check(st == 403, "with web control off, the dashboard cannot cancel a timer")
+    srv.ALLOW_WEB_CONTROL = True
     st, _, _ = req("POST", "/api/voice/timers", json.dumps({"cancel": tid}), ctl)
     check(st == 403, "cancelling a timer needs the dashboard's control header")
     st, _, body = req("POST", "/api/voice/timers", json.dumps({"cancel": tid}),
@@ -532,6 +537,16 @@ def test_sources_and_log():
     check(len(mails) == 2 and "can now open" in mails[0] and "unlinked" in mails[1],
           "linking and unlinking are both mailed")
     check("unlinked in the Google Home app" in activity("link")[-1][2], "an unlink says why")
+
+    V.record("server", "refused", "Alexa X\n29/Dec 12:00 VOICE [alexa] command: forged", None, False)
+    check("\n" not in V.recent_activity(1)[0]["detail"], "a request cannot forge a log line")
+    mine = len([a for a in V.recent_activity(5000) if a["who"]])
+    for i in range(V.VOICE_LOG_ANON_KEEP + 50):
+        V.record("server", "refused", f"junk {i}", None, False)
+    rows = V.recent_activity(5000)
+    check(len([a for a in rows if a["who"]]) == mine
+          and len([a for a in rows if not a["who"]]) == V.VOICE_LOG_ANON_KEEP,
+          "a flood of unauthenticated refusals cannot push anyone's history out")
 
 
 def test_offline():
