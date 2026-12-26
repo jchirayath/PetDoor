@@ -104,11 +104,16 @@ jobs:
       # NimBLE-Arduino is required even for the Bluedroid job: the matrix shares
       # one install step, and every other entry builds the default stack, which
       # needs the library. ble_scanner.cpp #errors out without it.
+      # PINNED, like NimBLE below. Unpinned, this step installed core 4.0.0 the
+      # day it was published, and every compile job went red at once: 4.0's
+      # mbedtls no longer declares mbedtls_md_hmac_* (wire_auth.cpp,
+      # wifi_logger.cpp) and it ships no Bluedroid BLE headers at all. The
+      # firmware targets 3.x; moving to 4.x is a port, not a version bump.
       - name: Install ESP32 core 3.x and NimBLE-Arduino
         run: |
           arduino-cli core update-index \
             --additional-urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
-          arduino-cli core install esp32:esp32 \
+          arduino-cli core install esp32:esp32@3.3.5 \
             --additional-urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
           arduino-cli lib install NimBLE-Arduino@2.5.1
           arduino-cli core list
@@ -215,7 +220,7 @@ jobs:
         run: |
           arduino-cli core update-index \
             --additional-urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
-          arduino-cli core install esp32:esp32 \
+          arduino-cli core install esp32:esp32@3.3.5 \
             --additional-urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
           arduino-cli lib install NimBLE-Arduino@2.5.1
 
