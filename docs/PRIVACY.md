@@ -45,6 +45,9 @@ Per the schema in `tools/logserver/petdoor-logserver.py`:
 | `firmware` | every distinct firmware a door has run, and when |
 | `commands` | every command queued, when it was delivered, and what the door answered |
 | `scans` | **discovery dumps — the addresses of nearby Bluetooth devices.** See below |
+| `voice_links` | *only with `PETDOOR_VOICE` on:* **the email of each person who linked Alexa or Google Home**, which platform, when, and a digest of the refresh token. See [VOICE.md](VOICE.md) |
+| `voice_tokens` | digests of the hour-long access tokens, and when each expires |
+| `timers` | each timed command ("close in 30 minutes"): when it was due, **who asked and through which assistant**, and what became of it |
 
 `last_ip` is the door's **own LAN address** when it sends the `X-PetDoor-IP`
 header, and otherwise the address the upload appeared to come from — which,
@@ -97,6 +100,9 @@ So:
   [WEB-DASHBOARD.md](WEB-DASHBOARD.md) and [PORTAL.md](PORTAL.md).
 - **Email.** Consequential commands and abnormal resets notify the address you
   configure. Those messages contain the door name and what happened.
+- **Amazon and Google**, if you link a voice assistant: every spoken command
+  passes through them, and they are told whether the door is open whenever
+  they ask. They are not sent the event log. See [VOICE.md](VOICE.md).
 - **The authors.** Nothing. There is no channel by which this project's authors
   receive your data.
 

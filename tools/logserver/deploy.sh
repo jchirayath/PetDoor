@@ -52,7 +52,7 @@ ssh "$TARGET" "sudo mkdir -p $REMOTE_DIR && sudo chown \$(whoami) $REMOTE_DIR"
 # forbid inline code. Leave one out and the deploy "succeeds" while the page
 # it belongs to renders unstyled or dead — so the list is explicit, and the
 # shared theme in assets/ goes across whole.
-scp -q "$here/petdoor-logserver.py" "$here/dashboard.html" "$here/public.html" \
+scp -q "$here/petdoor-logserver.py" "$here/petdoor_voice.py" "$here/dashboard.html" "$here/public.html" \
        "$here/demo.html" "$here/dashboard.css" "$here/dashboard.js" \
        "$here/demo.css" "$here/demo.js" "$TARGET:$REMOTE_DIR/"
 ssh "$TARGET" "mkdir -p $REMOTE_DIR/assets"

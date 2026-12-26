@@ -39,6 +39,11 @@ import sys
 import time
 from datetime import datetime, timezone
 
+# Alexa and Google Home: a second file, beside this one, because it is a
+# feature most installations never turn on. Off unless PETDOOR_VOICE is set.
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import petdoor_voice as voice
+
 DB_PATH = os.environ.get("PETDOOR_DB", "petdoor.sqlite3")
 # Reject uploads whose timestamp is further than this from ours, so a captured
 # batch cannot be replayed indefinitely.
@@ -1965,6 +1970,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                                                "commands": [dict(c) for c in cmds],
                                                "pending": [dict(p) for p in pend],
                                                "firmware": [dict(f) for f in fw],
+                                               # Voice timers not yet fired, so a
+                                               # page can show what is coming.
+                                               "timers": voice.all_pending_timers(),
                                                "control": bool(ALLOW_WEB_CONTROL)}),
                               "application/json; charset=utf-8")
         if path.startswith("/table"):
@@ -1978,6 +1986,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self._send(200, csv, "text/csv; charset=utf-8")
         if path == "/health":
             return self._send(200, json.dumps({"ok": True}), "application/json")
+        if voice.handle_get(self, path):
+            return None
         self._send(404, "not found")
 
     def _csrf_problem(self):
@@ -2129,6 +2139,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         if urlparse(self.path).path == "/api/command":
             return self._handle_command()
+        if voice.handle_post(self, urlparse(self.path).path):
+            return None
         if not self.path.startswith("/ingest"):
             return self._send(404, "not found")
         length = int(self.headers.get("Content-Length") or 0)
@@ -2294,10 +2306,22 @@ def main():
                     help="show each door: firmware, address to push to, and what it sees")
     ap.add_argument("--scan", action="store_true",
                     help="show the last discovery table a door uploaded")
+    ap.add_argument("--voice-links", action="store_true",
+                    help="list Alexa / Google Home account links")
+    ap.add_argument("--voice-revoke", metavar="ID", help="revoke one voice link")
+    ap.add_argument("--timers", action="store_true",
+                    help="show voice timers (open/close at a time or after a delay)")
+    ap.add_argument("--cancel-timers", action="store_true",
+                    help="cancel every timer that has not fired")
     args = ap.parse_args()
 
     init_db()
     migrate()
+    voice.bind(sys.modules[__name__])
+
+    if args.voice_links or args.voice_revoke or args.timers or args.cancel_timers:
+        voice.cli(args)
+        return
 
     if args.init:
         if not get_key():
@@ -2465,6 +2489,15 @@ def main():
               f"{STALE_AFTER_S // 3600}h (checked every {WATCHDOG_EVERY_S // 60}m)")
     else:
         print("  watchdog  : off (no PETDOOR_NOTIFY_TO configured)")
+
+    if voice.enabled():
+        voice.start()
+        print(f"  voice     : Alexa {'ready' if voice.client_credentials('alexa')[0] else 'not configured'}, "
+              f"Google {'ready' if voice.client_credentials('google')[0] else 'not configured'}; "
+              f"timers swept every {voice.TIMER_EVERY_S}s")
+        print("  !! VOICE IS ON. A linked assistant can open the door.")
+    else:
+        print("  voice     : off (PETDOOR_VOICE unset)")
 
     with Server((args.host, args.port), Handler) as srv:
         try:

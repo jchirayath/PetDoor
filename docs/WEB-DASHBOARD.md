@@ -540,6 +540,16 @@ address, so there is a record of who opened the door and when.
 
 ---
 
+### By voice
+
+Alexa and Google Home can queue `door open`, `door close` and `door auto` as
+well, and Alexa can set timers for them ("close in 30 minutes"). It is off
+unless `PETDOOR_VOICE=1`, and it adds four routes that must pass the sign-in
+because Amazon's and Google's servers have no session to present. They are
+`/oauth/authorize`, `/oauth/token`, `/api/voice/alexa` and `/api/voice/google`,
+and they are the only exception to "everything under `/api/` is private".
+Each carries its own credential. See [VOICE.md](VOICE.md).
+
 ## Protecting the private routes
 
 The split is only worth anything if something enforces it. The server listens on
