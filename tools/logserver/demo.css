@@ -299,6 +299,33 @@ button[disabled]:hover{border-color:var(--line);background:none;filter:none}
   #controls .ctlgroup:first-child .ctl button{flex:1 1 40%}
 }
 
+/* Where a command came from. One colour per source, so an Alexa row is told
+   from a dashboard row at a glance; the skill and the timer share Alexa's
+   colour, marked by an outline and a dashed outline. */
+:root{--src-alexa:#1f7ed1;--src-google:#8a5cd6}
+.src{display:inline-block;font-size:11px;font-weight:600;padding:1px 7px;border-radius:999px;
+  border:1px solid transparent;white-space:nowrap;vertical-align:1px}
+.src-dash{background:var(--sunk);color:var(--ink-2)}
+.src-cli{background:var(--sunk);color:var(--ink-3)}
+.src-none{color:var(--ink-3);border-color:var(--line)}
+.src-alexa{background:color-mix(in srgb,var(--src-alexa) 16%,transparent);color:var(--src-alexa)}
+.src-alexa.src-skill{border-color:var(--src-alexa)}
+.src-alexa.src-timer{border-color:var(--src-alexa);border-style:dashed}
+.src-google{background:color-mix(in srgb,var(--src-google) 16%,transparent);color:var(--src-google)}
+.who{font-size:11.5px;color:var(--ink-3)}
+tr.by-alexa td:first-child{box-shadow:inset 3px 0 0 var(--src-alexa)}
+tr.by-google td:first-child{box-shadow:inset 3px 0 0 var(--src-google)}
+#voice h3{font-size:13px;margin:4px 0 8px;color:var(--ink-2)}
+#voice .head{margin-top:18px}
+.vfilter{display:inline-flex;gap:4px;margin-left:auto}
+.vfilter button{padding:2px 8px;font-size:11.5px}
+.vfilter button.on{color:var(--in);border-color:var(--in)}
+.vk{font-size:11.5px;font-weight:600;color:var(--ink-2)}
+.vk-refused{color:var(--fault)}
+.vk-command{color:var(--ink)}
+.vk-report{color:var(--src-alexa)}
+#voice tr.warn td{color:var(--fault)}
+
 /* --- sample-page chrome: added by make-demo.py, not by hand --- */
 .sample-chip{font-size:12px;font-weight:600;vertical-align:middle;margin-left:10px;
   padding:3px 9px;border-radius:999px;background:var(--out-soft);color:var(--out);

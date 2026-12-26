@@ -74,6 +74,44 @@ let pending=[], controlOn=false, devices=[], busy=false;
 // quiet period is holding every message. Defaults to "live" so a server that
 // predates the field never renders a mute that is not there.
 let notify={configured:false,quiet_until:0,quiet_since:0,held:0,max_s:7*24*3600};
+let voiceTimers=[], voiceLog=[], voiceOn=false;
+
+/* Where a command came from. The door cannot tell a dashboard button from
+   "Alexa, close the pet door" -- both reach it as the same line -- so the log
+   server records the source when it queues the command, and every log on this
+   page shows it. Each source has its own colour. `alexa` covers what Amazon
+   does not distinguish: a spoken Smart Home command, the Alexa app's device
+   tile, and an Alexa routine. */
+const SOURCE={
+  dashboard:["Dashboard","src-dash"], cli:["Command line","src-cli"],
+  alexa:["Alexa","src-alexa"], "alexa-skill":["Alexa skill","src-alexa src-skill"],
+  "alexa-timer":["Alexa timer","src-alexa src-timer"], google:["Google","src-google"],
+  server:["Server","src-cli"]};
+function srcChip(src,who){
+  if(!src) return `<span class="src src-none">not recorded</span>`;
+  const [label,cls]=SOURCE[src]||[src,"src-cli"];
+  return `<span class="src ${cls}"${who?` title="${escHtml(who)}"`:""}>${escHtml(label)}</span>`;
+}
+function whoLine(who){return who?` <span class="who">${escHtml(who)}</span>`:"";}
+
+/* The door event a command produced. A delivered `door open` is followed by an
+   OPEN event within seconds of the door collecting it; that is the only link
+   there is between the two, so it is made by time, and only for the door's
+   own network-sourced events (SRC 2) and for a release of manual control. */
+const EVENT_FOR_CMD={"door open":"OPEN","door close":"CLOSE","door auto":"MANUAL"};
+function commandBehind(e){
+  if(!e.epoch) return null;
+  if((e.type==="OPEN"||e.type==="CLOSE")&&e.detail!==2) return null;
+  if(e.type==="MANUAL"&&e.detail!==0) return null;
+  let best=null;
+  for(const c of commands){
+    if(!c.delivered||EVENT_FOR_CMD[c.command]!==e.type) continue;
+    const lag=e.epoch-c.delivered;
+    if(lag<-15||lag>180) continue;
+    if(!best||Math.abs(lag)<Math.abs(e.epoch-best.delivered)) best=c;
+  }
+  return best;
+}
 
 const $=id=>document.getElementById(id);
 const pad=n=>String(n).padStart(2,"0");
@@ -335,6 +373,8 @@ function renderTable(){
      else if(e.type==="MANUAL") d=e.detail===1
           ? `<strong data-u="c-fault">a person took control — nothing automatic will move this door</strong>`
           : "released — the door decides for itself again";
+     const asked=commandBehind(e);
+     if(asked) d+=` · asked by ${srcChip(asked.source,asked.who)}`;
      if(e.type==="BOOT"&&e.detail===9) d=`<strong data-u="c-fault">${d}</strong>`;
      // A fail-safe reversal is not an ordinary open: it says a close STALLED.
      if((e.type==="OPEN"||e.type==="CLOSE")&&e.detail===3) d=`<strong data-u="c-fault">${d}</strong>`;
@@ -1122,7 +1162,7 @@ function renderControl(){
   let queue="";
   if(pending.length){
     queue=`<div class="queued">`
-      +`<span>Waiting for the door:</span> <span class="cmds">${pending.map(p=>esc(p.command)).join(", ")}</span>`
+      +`<span>Waiting for the door:</span> <span class="cmds">${pending.map(p=>esc(p.command)+" "+srcChip(p.source,p.who)).join(", ")}</span>`
       +`<button id="cancelq" data-dev="${esc(d.device||"")}">Cancel</button></div>`;
 
     // Queueing `door close` on a door that already reports CLOSED looks like a
@@ -1245,16 +1285,68 @@ function renderLog(hostId,keep,empty,withMoves){
   rows.sort((a,b)=>b.t-a.t);
   if(!rows.length){ host.innerHTML=`<div class="empty">${empty}</div>`; return; }
   const stamp=t=>{const w=new Date(t*1000);return `${fmtDate(t)} ${pad(w.getHours())}:${pad(w.getMinutes())}`;};
-  host.innerHTML='<table><thead><tr><th>When</th><th>Command</th><th>Result</th></tr></thead><tbody>'
+  host.innerHTML='<table><thead><tr><th>When</th><th>From</th><th>Command</th><th>Result</th></tr></thead><tbody>'
     +rows.slice(0,20).map(r=>{
-      if(r.ev) return `<tr><td class="mono">${stamp(r.t)}</td>`
+      if(r.ev) return `<tr><td class="mono">${stamp(r.t)}</td><td><span class="src src-none">the door</span></td>`
         +`<td data-u="c-ink2">not from here</td><td>${uncommandedDetail(r.ev)}</td></tr>`;
       const c=r.cmd;
       const ok=c.ack && !/refus|reject|unknown/i.test(c.ack);
-      return `<tr><td class="mono">${stamp(r.t)}</td>`
+      return `<tr class="${c.source&&c.source.startsWith("alexa")?"by-alexa":c.source==="google"?"by-google":""}"><td class="mono">${stamp(r.t)}</td>`
+        +`<td>${srcChip(c.source,c.who)}${whoLine(c.who)}</td>`
         +`<td class="mono">${esc(c.command)}</td>`
         +`<td class="${c.ack?(ok?"":"warn"):"dim"}">${c.ack?esc(c.ack):"awaiting the door's next upload"}</td></tr>`;
     }).join("")+"</tbody></table>";
+}
+
+/* ---- voice: timers waiting, and everything Alexa and Google did ---- */
+const VOICE_ACTION={open:"open",close:"close",auto:"go back to automatic"};
+const VOICE_KIND={command:"command",timer:"timer",query:"question",link:"link",
+                  report:"told Alexa",refused:"refused"};
+let voiceFilter="all";
+function renderVoice(){
+  const sec=$("voicesec"), host=$("voice");
+  if(!sec||!host) return;
+  sec.hidden=!voiceOn&&!voiceLog.length;
+  if(sec.hidden) return;
+  const stamp=t=>`${fmtDate(t)} ${fmtClock(t)}`;
+  let out="";
+  out+=`<h3>Timers waiting</h3>`;
+  if(!voiceTimers.length) out+=`<div class="empty">Nothing is scheduled. Set one with "Alexa, ask Pet Door to close in thirty minutes".</div>`;
+  else out+='<div class="tablewrap"><table><thead><tr><th>Due</th><th>Will</th><th>Set by</th><th></th></tr></thead><tbody>'
+    +voiceTimers.map(t=>`<tr><td class="mono">${stamp(t.due)}</td>`
+      +`<td>${escHtml(VOICE_ACTION[t.action]||t.action)}</td>`
+      +`<td>${srcChip("alexa-skill",t.who)}${whoLine(t.who)}</td>`
+      +`<td data-u="ta-r"><button class="b-quiet" data-timer="${+t.id}">Cancel</button></td></tr>`).join("")
+    +'</tbody></table></div>'
+    +(voiceTimers.length>1?`<p><button class="b-quiet" data-timer="all">Cancel all ${voiceTimers.length}</button></p>`:"");
+  out+=`<p class="note">A timer runs only if the door has checked in within the hour, and is dropped if the server finds it more than fifteen minutes late.</p>`;
+  const keep=a=>voiceFilter==="all"||(voiceFilter==="acts"?["command","timer","refused"].includes(a.kind):!a.ok);
+  const rows=voiceLog.filter(keep).slice(0,40);
+  out+=`<div class="head"><h3>Voice activity</h3><span class="vfilter">`
+    +[["all","everything"],["acts","commands and timers"],["bad","failures"]].map(([k,l])=>
+      `<button class="b-quiet${voiceFilter===k?" on":""}" data-vfilter="${k}">${l}</button>`).join("")
+    +`</span></div>`;
+  out+=!rows.length?`<div class="empty">Nothing yet.</div>`
+    :'<div class="tablewrap"><table><thead><tr><th>When</th><th>From</th><th>What</th><th>Detail</th></tr></thead><tbody>'
+    +rows.map(a=>`<tr class="${a.ok?"":"warn"}"><td class="mono">${stamp(a.at)}</td>`
+      +`<td>${srcChip(a.platform,a.who)}${whoLine(a.who)}</td>`
+      +`<td><span class="vk vk-${escHtml(a.kind)}">${escHtml(VOICE_KIND[a.kind]||a.kind)}</span></td>`
+      +`<td>${escHtml(a.detail)}</td></tr>`).join("")+'</tbody></table></div>';
+  host.innerHTML=out;
+  host.querySelectorAll("button[data-timer]").forEach(b=>b.onclick=()=>cancelTimer(b.dataset.timer));
+  host.querySelectorAll("button[data-vfilter]").forEach(b=>b.onclick=()=>{voiceFilter=b.dataset.vfilter;renderVoice();});
+}
+
+async function cancelTimer(which){
+  if(busy) return;
+  busy=true;
+  try{
+    await fetch("/api/voice/timers",{method:"POST",
+      headers:{"Content-Type":"application/json","X-PetDoor-Control":"1"},
+      body:JSON.stringify({cancel:which==="all"?"all":+which})});
+  }catch(err){/* load() below shows what is really waiting */}
+  busy=false;
+  load();
 }
 
 function renderChanges(){
@@ -1344,12 +1436,16 @@ async function load(){
     events.sort((a,b)=>(a.epoch||0)-(b.epoch||0)||a.boot-b.boot||a.uptime-b.uptime);
     commands=(j.commands||[]);
     pending=(j.pending||[]);
+    voiceTimers=(j.timers||[]);
+    voiceLog=(j.voice||[]);
+    voiceOn=!!j.voice_on;
     controlOn=!!j.control;
     if(j.notify) notify=j.notify;
     devices=(j.devices||[]);
     renderDoors(devices);
     renderControl();
     renderSchedule();
+    renderVoice();
     renderSettings();
     lastLoad=Date.now();
     renderAll();

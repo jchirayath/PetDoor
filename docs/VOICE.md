@@ -42,6 +42,55 @@ accepted, with five minutes of uncertainty, and never that the door has moved.
 Google is answered `PENDING` rather than `SUCCESS`. A timer acts within about
 five minutes of its time for the same reason.
 
+**Nothing is sent to a door that is offline.** A door that has not checked in
+for an hour (two missed idle heartbeats) is refused rather than queued for.
+Alexa answers `ENDPOINT_UNREACHABLE`, which it speaks as "not responding";
+the skill says how long the door has been away; Google is told
+`deviceOffline`. A queued command waits for the next upload however far away
+that is, and "open the pet door" must not quietly come true three days later
+when the WiFi returns. The dashboard still queues for an offline door,
+because it shows you the queue and a speaker does not. A timer can be set
+for an offline door, with a spoken warning, and is refused if the door is
+still away when it falls due.
+
+## Where every voice action is recorded
+
+The door cannot tell a spoken command from a dashboard button: both reach it
+as the same line in the same reply. So the server records the difference at
+the moment it queues the command, and every log shows it.
+
+| Source | Means | Colour on the dashboard |
+|---|---|---|
+| `alexa` | Alexa's Smart Home half: "Alexa, close the pet door", the Alexa app's device tile, **or an Alexa routine**. Amazon does not say which | Alexa blue |
+| `alexa-skill` | "Alexa, ask Pet Door to …" | Alexa blue, outlined |
+| `alexa-timer` | a timer set through the skill, firing | Alexa blue, dashed outline |
+| `google` | Google Home | violet |
+| `dashboard` | a button on the dashboard | grey |
+| `cli` | `petdoor-logserver.py --queue` | grey |
+
+- **`commands.source` and `commands.who`** go with every queued command. The
+  Controls log has a *From* column and an edge colour per assistant, the
+  waiting queue names its sources, and `--commands` prints them. Rows from
+  before this existed read *not recorded*.
+- **The Events table labels the door's own events.** An `OPEN` or `CLOSE`
+  the door logged as network-commanded, or a release of manual control, that
+  follows a delivered command within three minutes reads
+  *"network · asked by Alexa"*. The link is made by time, because the door's
+  log has no field to carry it.
+- **The `voice_log` table** holds everything else: every command, timer set,
+  cancelled, fired or dropped, question, link and unlink, state report sent
+  to Alexa, and every refusal (unknown token, an account no longer allowed,
+  an offline door). The dashboard's *Voice* section shows the newest 40, with
+  filters for commands and timers or failures only. Each line goes to the
+  container's stderr as well, tagged `VOICE [platform] kind:`. The table
+  keeps the newest 5,000 rows.
+- **Email:** a voice command that moves the door is mailed exactly as a
+  dashboard one is, naming the assistant. **Linking and unlinking are mailed
+  too**: a link is a new way to open the door, so it is news today.
+
+Not recorded: Amazon refreshing its hour-long access token, which happens
+every hour and says nothing a person needs.
+
 ## The path, and why it is this one
 
 ```
@@ -154,6 +203,64 @@ thread checks every 15 seconds and queues what is due through the same
   "Open", then "no, close it" is one intent. Sending both would drive the door
   twice for nothing.
 
+## Timers on the dashboard
+
+The Controls tab's *Voice* section lists the timers waiting, each with
+**Cancel**, plus *Cancel all*. That posts to `/api/voice/timers`, which is
+behind the sign-in like `/api/command` and needs the same
+`X-PetDoor-Control` header and same-origin check. A cancellation is logged
+as the dashboard's, with the signed-in address.
+
+## Routines, and telling Alexa when the door moves
+
+**As a routine action**, the door needs nothing more: it is an ordinary
+Smart Home device. In the Alexa app, *Routines → +*, choose a trigger
+(*Schedule → Sunset*, say) and the action *Smart Home → Pet door → Closed*.
+That is how to get "close at sunset" every day, which the timers
+deliberately do not do. A routine's command is logged as `alexa`, because
+Amazon sends it exactly as it sends a spoken one.
+
+**As a routine trigger** ("when the pet door opens, turn on the porch
+light"), Alexa has to be told when the door moves. The server does that when
+both of these are set:
+
+```
+PETDOOR_ALEXA_EVENTS_CLIENT_ID=<from the skill's Permissions page>
+PETDOOR_ALEXA_EVENTS_CLIENT_SECRET=<the same page>
+```
+
+In the developer console, open *Build → Permissions*, turn on **Send Alexa
+Events**, and copy the client id and secret it shows. This is a different
+pair from the account-linking one. Then **link the skill again** in the
+Alexa app: Amazon offers the permission in an `AcceptGrant` only at link
+time.
+
+From then on the door is discovered as `proactivelyReported`, and every
+upload that shows the door at a different end sends Alexa a `ChangeReport`.
+So does an upload from a door that had been silent for an hour, which
+reports connectivity. Each report names a cause from the last door command
+delivered in the 15 minutes before:
+
+- **voice interaction** for Alexa or Google
+- **rule trigger** for a timer
+- **app interaction** for the dashboard or the command line
+- **physical interaction** otherwise: the collar, or a hand.
+
+Reports run off the upload's thread, so a slow Amazon never slows the door's
+channel. Each one is logged as *told Alexa*.
+
+If Amazon refuses the grant, the link fails visibly, as Amazon's contract
+asks. If it later refuses a report with 403, the person disabled the skill:
+the tokens are dropped and the refusal is logged. Europe and the Far East
+use other gateways; set `PETDOOR_ALEXA_EVENTS_URL` to
+`https://api.eu.amazonalexa.com/v3/events` or
+`https://api.fe.amazonalexa.com/v3/events`.
+
+**Google is not told.** Google's Report State needs a service-account key,
+signed with RS256, and this server has no crypto library to sign with.
+Google asks for the state whenever its app shows the door, so its tile is
+right whenever it is looked at. It cannot trigger a Google routine.
+
 ## Setting it up
 
 You need the log server reachable over https with the private routes behind a
@@ -191,6 +298,9 @@ PETDOOR_GOOGLE_CLIENT_SECRET=<hex>
 PETDOOR_GOOGLE_PROJECT_ID=<from the Google Home Developer Console>
 PETDOOR_VOICE_USERS=you@example.org
 PETDOOR_TZ=America/Los_Angeles
+# optional: tell Alexa when the door moves (see "Routines" above)
+PETDOOR_ALEXA_EVENTS_CLIENT_ID=
+PETDOOR_ALEXA_EVENTS_CLIENT_SECRET=
 ```
 
 ### 3. Alexa
@@ -266,9 +376,11 @@ pasted Python.
 
 ## What is not done
 
-- **Proactive state.** Neither platform is told when the door moves; each
-  asks. Pushing changes needs Amazon's event gateway and Google's HomeGraph,
-  two new outbound credentials, for a door that already emails.
-- **Timers on the dashboard.** `/api/events` carries them, but the page does
-  not show them yet. `--timers` does, and so does "ask Pet Door what is
-  scheduled".
+- **Google is not told when the door moves**, for the reason under
+  *Routines* above.
+- **Sunrise and sunset timers.** An Alexa routine does this better, every
+  day and without a location setting, so the skill does not try.
+- **The door going offline is not pushed.** A door that falls silent sends
+  nothing, so there is no upload to hang a report on. Alexa sees
+  `UNREACHABLE` the next time it asks, and the server's own watchdog mails
+  after two hours.
