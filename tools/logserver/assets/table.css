@@ -1,0 +1,40 @@
+/* /table, the plain no-JavaScript view of the log. Colours come from theme.css,
+   linked first; this file is layout only. It replaces an inline <style> block
+   that the proxy's Content-Security-Policy (style-src 'self') blocked, which
+   left the page unstyled exactly where it is served. */
+*{box-sizing:border-box}
+body{margin:0;background:var(--ground);color:var(--ink);
+  font:15px/1.5 var(--f-sans, ui-sans-serif, -apple-system, "Segoe UI", Roboto, Arial, sans-serif);
+  padding:28px 18px}
+.wrap{max-width:940px;margin:0 auto}
+.back{margin:0 0 14px;font-size:13px}
+h1{font-size:22px;margin:0 0 2px;letter-spacing:-.02em}
+p.sub{color:var(--ink-3);margin:0 0 22px;font-size:13.5px}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:1px;
+  background:var(--line);border:1px solid var(--line);border-radius:9px;overflow:hidden;
+  margin-bottom:22px}
+.card{background:var(--panel);padding:13px 15px}
+.card .k{font-size:10.5px;text-transform:uppercase;letter-spacing:.09em;color:var(--ink-3);
+  font-weight:600}
+.card .v{font-size:24px;font-weight:600;margin-top:2px;font-variant-numeric:tabular-nums}
+.card .doors{font-size:12.5px;margin-top:4px;line-height:1.6}
+table{width:100%;border-collapse:collapse;background:var(--panel);border:1px solid var(--line);
+  border-radius:9px;overflow:hidden;font-size:13.5px}
+th{text-align:left;font-size:10.5px;text-transform:uppercase;letter-spacing:.08em;
+  color:var(--ink-3);padding:10px 13px;border-bottom:1px solid var(--line)}
+td{padding:8px 13px;border-bottom:1px solid var(--line)}
+tr:last-child td{border-bottom:0}
+td.empty{padding:30px;text-align:center;color:var(--ink-3)}
+.mono{font-family:var(--f-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-variant-numeric:tabular-nums}
+.dim,.muted{color:var(--ink-3)}
+.bad{color:var(--fault)}
+.pill{display:inline-block;font-size:11.5px;font-weight:600;padding:2px 9px;border-radius:99px}
+.i{background:var(--in-soft);color:var(--in)}
+.o{background:var(--out-soft);color:var(--out)}
+.b{background:var(--fault-soft);color:var(--fault)}
+.s{background:var(--sunk);color:var(--ink-3)}
+a{color:var(--in)}
+.bar{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:22px;font-size:13px}
+td.mono{white-space:nowrap}
+.scroll{overflow-x:auto;border-radius:9px}
