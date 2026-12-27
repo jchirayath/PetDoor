@@ -77,5 +77,5 @@ Everything you import is stored in the artifact itself and is not sent anywhere
 else. The page makes no outbound requests with your data.
 
 If you would rather nothing left your machine at all, the same CSV opens in a
-spreadsheet — the columns are `epoch,uptime_s,boot,event,detail,rssi` and are
+spreadsheet — the columns are `epoch,uptime_s,boot,event,detail,rssi,src` and are
 documented in [DIAGNOSTICS.md](DIAGNOSTICS.md#l--the-event-log).

@@ -20,7 +20,7 @@ outside, first out, last out — then:
 - **Daily rhythm.** One row per day, every trip drawn in place, night shaded.
   The pattern is the point: you can see the routine, and you can see the day it
   changed.
-- **How long he stays out.** A duration histogram, with the median called out
+- **How long each trip lasts.** A duration histogram, with the median called out
   rather than the average, because a couple of long garden sessions drag a mean
   upward and the median is the honest number.
 - **Trips per day** and **time of day.**

@@ -1,0 +1,213 @@
+{
+  "interactionModel": {
+    "languageModel": {
+      "invocationName": "pet door",
+      "intents": [
+        {
+          "name": "OpenIntent",
+          "slots": [
+            {
+              "name": "delay",
+              "type": "AMAZON.DURATION"
+            },
+            {
+              "name": "time",
+              "type": "AMAZON.TIME"
+            },
+            {
+              "name": "date",
+              "type": "AMAZON.DATE"
+            }
+          ],
+          "samples": [
+            "open",
+            "open the door",
+            "to open",
+            "to open the door",
+            "open the pet door",
+            "let the dog out",
+            "let the cat in",
+            "open in {delay}",
+            "open at {time}",
+            "open {date} at {time}",
+            "open at {time} {date}",
+            "open on {date} at {time}",
+            "open the door in {delay}",
+            "open the door at {time}",
+            "open the door {date} at {time}",
+            "open the door at {time} {date}",
+            "open the door on {date} at {time}",
+            "to open in {delay}",
+            "to open at {time}",
+            "to open {date} at {time}",
+            "to open at {time} {date}",
+            "to open on {date} at {time}",
+            "to open the door in {delay}",
+            "to open the door at {time}",
+            "to open the door {date} at {time}",
+            "to open the door at {time} {date}",
+            "to open the door on {date} at {time}",
+            "in {delay} open the door",
+            "at {time} open the door"
+          ]
+        },
+        {
+          "name": "CloseIntent",
+          "slots": [
+            {
+              "name": "delay",
+              "type": "AMAZON.DURATION"
+            },
+            {
+              "name": "time",
+              "type": "AMAZON.TIME"
+            },
+            {
+              "name": "date",
+              "type": "AMAZON.DATE"
+            }
+          ],
+          "samples": [
+            "close",
+            "close the door",
+            "to close",
+            "to close the door",
+            "close the pet door",
+            "shut the door",
+            "to shut the door",
+            "shut the door in {delay}",
+            "shut the door at {time}",
+            "close in {delay}",
+            "close at {time}",
+            "close {date} at {time}",
+            "close at {time} {date}",
+            "close on {date} at {time}",
+            "close the door in {delay}",
+            "close the door at {time}",
+            "close the door {date} at {time}",
+            "close the door at {time} {date}",
+            "close the door on {date} at {time}",
+            "to close in {delay}",
+            "to close at {time}",
+            "to close {date} at {time}",
+            "to close at {time} {date}",
+            "to close on {date} at {time}",
+            "to close the door in {delay}",
+            "to close the door at {time}",
+            "to close the door {date} at {time}",
+            "to close the door at {time} {date}",
+            "to close the door on {date} at {time}",
+            "in {delay} close the door",
+            "at {time} close the door"
+          ]
+        },
+        {
+          "name": "AutoIntent",
+          "slots": [
+            {
+              "name": "delay",
+              "type": "AMAZON.DURATION"
+            },
+            {
+              "name": "time",
+              "type": "AMAZON.TIME"
+            },
+            {
+              "name": "date",
+              "type": "AMAZON.DATE"
+            }
+          ],
+          "samples": [
+            "go back to automatic",
+            "to go back to automatic",
+            "go back to auto",
+            "to go back to auto",
+            "automatic",
+            "auto",
+            "to switch to automatic",
+            "switch to automatic",
+            "let the collar decide",
+            "to resume automatic",
+            "resume automatic",
+            "go back to automatic in {delay}",
+            "go back to automatic at {time}",
+            "go back to automatic {date} at {time}",
+            "go back to automatic at {time} {date}",
+            "go back to automatic on {date} at {time}",
+            "to go back to automatic in {delay}",
+            "to go back to automatic at {time}",
+            "to go back to automatic {date} at {time}",
+            "to go back to automatic at {time} {date}",
+            "to go back to automatic on {date} at {time}"
+          ]
+        },
+        {
+          "name": "StatusIntent",
+          "slots": [],
+          "samples": [
+            "is the door open",
+            "is the door closed",
+            "if the door is open",
+            "whether the door is open",
+            "what the door is doing",
+            "what is the door doing",
+            "status",
+            "for the status",
+            "how is the door"
+          ]
+        },
+        {
+          "name": "TimersIntent",
+          "slots": [],
+          "samples": [
+            "what is scheduled",
+            "what's scheduled",
+            "what is planned",
+            "what timers are set",
+            "what the timers are",
+            "for the timers",
+            "list the timers",
+            "about the timers"
+          ]
+        },
+        {
+          "name": "CancelTimersIntent",
+          "slots": [],
+          "samples": [
+            "cancel the timers",
+            "cancel the timer",
+            "to cancel the timers",
+            "to cancel the timer",
+            "clear the timers",
+            "to clear the timers",
+            "cancel the schedule",
+            "to cancel the schedule",
+            "cancel everything scheduled",
+            "delete the timers"
+          ]
+        },
+        {
+          "name": "AMAZON.HelpIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.StopIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.CancelIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.NavigateHomeIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.FallbackIntent",
+          "samples": []
+        }
+      ],
+      "types": []
+    }
+  }
+}
