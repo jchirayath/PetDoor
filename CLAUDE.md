@@ -267,7 +267,7 @@ missed `[cal]` line said.
 
 **Send a submenu key with NO carriage return.** `printf 'w\r'` does not open the
 timing menu, it opens and immediately exits it — the CR *is* the empty line that
-cancels, and the reply is `[mac] cancelled, nothing changed.` Everything typed
+leaves, and the reply is `[menu] left the timing menu`. Everything typed
 next is then interpreted as top-level keystrokes, which is how a `travel ...`
 line became `t` plus a thresholds-menu buffer. Send the bare key, grep the reply
 for the menu header, and only then send the line.
@@ -278,10 +278,11 @@ reconnecting between steps, or verdicts that print during the gap are lost.
 
 **Top-level console keys are single characters, and `o` and `x` move the door.**
 Sending a word at the top level types it as commands: the `o` in `sensors 32 25`
-will pulse the OPEN relay. Submenus are line-based, but a submenu command
-returns to the top level when it completes, so the next line is interpreted as
-keystrokes again. Confirm which level you are at — `s` is harmless and its
-output identifies it — before sending any text.
+will pulse the OPEN relay. Submenus are line-based and **stay open after a
+command** until `q` or an empty line, and every one says `[menu] still in the
+… menu` after each command and `[menu] left the … menu` on the way out. Leave
+with `q` before sending top-level keys, and confirm which level you are at —
+`s` is harmless and its output identifies it — before sending any text.
 
 **The console's submenus are a trap, and the documented dance is the only safe
 one.** An EMPTY LINE EXITS a submenu. So `w` followed by a carriage return
@@ -291,8 +292,13 @@ keystrokes — which is how `vibration 33` became `r` (reset the filter) and `t`
 thresholds menu's line buffer purely by luck of ordering; one letter earlier
 and it would have pulsed the OPEN relay. Send the submenu key ALONE, confirm
 its header came back, then send the line, then confirm with `s` before sending
-anything else. Do not assume a submenu command returns to the top level — some
-do, some do not.
+anything else. All submenus now behave alike: a command leaves you IN the
+menu, and it used to be otherwise. The schedule editor stayed open, while the
+others dropped to the top level after a successful command. A script written
+for the old behaviour now types its next `s` into a menu's line buffer, which
+is harmless but returns no status; `tools/commission.py` sends `q`
+explicitly. Fields are separated by spaces (`-59 -69`, `1000 3000 2000`);
+commas are still accepted, and are needed only inside a list (MACs, days).
 
 **A travel now resolves asynchronously, and the console says so twice.**
 `[door] opening` is the request; `[door] OPEN — ARRIVED` (or `STALLED`, or

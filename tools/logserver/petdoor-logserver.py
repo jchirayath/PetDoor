@@ -63,6 +63,39 @@ def log_line(msg):
     sys.stderr.write(f"{stamp}  {clean}\n")
 
 
+# The one zone every time a PERSON reads from this server is written in: mail,
+# /table, the command line, and a voice timer read back. PETDOOR_TZ, an IANA
+# name such as America/Los_Angeles, else the server's own zone. They used to
+# disagree: /table and two of the mails said UTC, the command-queued mail and
+# the CLI used the server's zone, and voice used PETDOOR_TZ, so one event
+# could be quoted at three different hours. The dashboard is the exception on
+# purpose: it runs in the viewer's browser and uses the viewer's zone, which
+# it names. log_line() stays in the server's zone, because it is read beside
+# the rest of the machine's logs.
+def display_zone():
+    name = os.environ.get("PETDOOR_TZ", "").strip()
+    if name:
+        try:
+            from zoneinfo import ZoneInfo
+            return ZoneInfo(name)
+        except Exception:                               # noqa: BLE001
+            log_line(f"PETDOOR_TZ={name!r} is not a zone this system knows; "
+                     "using the server's own")
+    return dt.datetime.now().astimezone().tzinfo
+
+
+def when_text(epoch=None, seconds=False, zone=True):
+    """`epoch` (default now) as the server shows it to people, zone named."""
+    t = dt.datetime.fromtimestamp(time.time() if epoch is None else epoch,
+                                  display_zone())
+    s = t.strftime("%Y-%m-%d %H:%M:%S" if seconds else "%Y-%m-%d %H:%M")
+    return f"{s} {t.strftime('%Z')}".strip() if zone else s
+
+
+def zone_name():
+    return dt.datetime.now(display_zone()).strftime("%Z") or "local"
+
+
 DB_PATH = os.environ.get("PETDOOR_DB", "petdoor.sqlite3")
 # Reject uploads whose timestamp is further than this from ours, so a captured
 # batch cannot be replayed indefinitely.
@@ -596,6 +629,11 @@ def web_command_needs_confirm(command):
     # argument rather than the verb.
     if parts[0].lower() == "lock" and len(parts) > 1:
         return True
+    # `door close` takes manual control exactly as `lock close` does: nothing
+    # automatic reopens it, across reboots. Same consequence, same question.
+    # `door open` does not ask — the failure it can cause is a door left open.
+    if parts[0].lower() == "door" and parts[1:2] == ["close"]:
+        return True
     return bool(spec[3])
 
 
@@ -904,7 +942,7 @@ def quiet_label(until):
     """How a quiet period is described to a person, in one phrase."""
     if until == NOTIFY_QUIET_FOREVER:
         return "until it is turned back on"
-    return "until " + time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(until))
+    return "until " + when_text(until)
 
 
 def notify_quiet_held():
@@ -1099,7 +1137,7 @@ def notify_command(device, command, who, source):
         lede="This was queued for your door, and will be applied when it next "
              "calls in.",
         rows=[("door", device),
-              ("queued", dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S %Z").strip()),
+              ("queued", when_text(seconds=True)),
               ("from", source),
               ("by", who or "not recorded")],
         note="The door collects queued commands when it next calls in, usually "
@@ -1113,10 +1151,24 @@ def notify_command(device, command, who, source):
         log_line(f"NOTIFY FAILED for {command!r}: {why}")
 
 
+# Who asked: the one name for each command source, wherever a person reads
+# one — the dashboard's chips (dashboard.js SOURCE, held to this table by
+# tests/server/test_e2e.py), the "from" row of the queued-command mail, the
+# --commands listing, and a cancelled voice timer. Those were three tables
+# with three spellings, so one door command read as "Google", "Google Home"
+# and "google" depending on where you looked.
+SOURCE_LABEL = {"dashboard": "Dashboard", "cli": "Command line",
+                "alexa": "Alexa", "alexa-skill": "Alexa skill",
+                "alexa-timer": "Alexa timer", "google": "Google Home",
+                "server": "Server"}
 # What `commands.source` may hold. Anything else is stored as given and shown
 # raw, so a new caller is visible rather than silently relabelled.
-COMMAND_SOURCES = ("dashboard", "cli", "alexa", "alexa-skill", "alexa-timer",
-                   "google")
+COMMAND_SOURCES = tuple(k for k in SOURCE_LABEL if k != "server")
+
+
+def source_label(src):
+    """The display name of a command source; unknown ones are shown as stored."""
+    return SOURCE_LABEL.get(src, src) if src else "not recorded"
 
 
 def queue_command(device, command, source=None, who=None):
@@ -1732,8 +1784,7 @@ def check_stale_doors():
                 title="A door has gone quiet",
                 lede=f"Nothing has been heard from {dev} for {hrs:.1f} hours.",
                 rows=[("door", dev),
-                      ("last heard", time.strftime("%Y-%m-%d %H:%M UTC",
-                                                   time.gmtime(seen))),
+                      ("last heard", when_text(seen)),
                       ("firmware", r["version"] or "unknown")],
                 note="A healthy door calls in on a heartbeat even when nothing "
                      "is happening, so silence this long means it is not "
@@ -1841,7 +1892,7 @@ def watchdog_loop():
             # the line somebody needs a week later.
             try:
                 set_setting(WATCHDOG_ERROR_KEY,
-                            "%s: %s" % (time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime()), exc))
+                            "%s: %s" % (when_text(), exc))
             except Exception:                           # noqa: BLE001
                 pass                                    # never recurse into the logger
 
@@ -1904,7 +1955,7 @@ PAGE = """<!doctype html><meta charset="utf-8"><title>PetDoor log</title>
 <div class="cards">{cards}</div>
 <div class="bar"><a href="/export.csv">Download all as CSV</a>
 <span class="dim">&mdash; for a spreadsheet, or the Door Log portal (docs/PORTAL.md)</span></div>
-<div class="scroll"><table><thead><tr><th>When (UTC)</th><th>Door</th><th>Event</th><th>Detail</th><th>Signal</th></tr></thead>
+<div class="scroll"><table><thead><tr><th>When ({zone})</th><th>Door</th><th>Event</th><th>Detail</th><th>Signal</th></tr></thead>
 <tbody>{rows}</tbody></table></div>
 </div>"""
 
@@ -1938,7 +1989,7 @@ def render():
            "SENSOR_OK": "i"}
     out = []
     for r in rows:
-        when = (datetime.fromtimestamp(r["epoch"], timezone.utc).strftime("%Y-%m-%d %H:%M")
+        when = (when_text(r["epoch"], zone=False)
                 if r["epoch"] else f'boot {r["boot"]} +{r["uptime"]}s')
         detail = ""
         if r["type"] in ("OPEN", "CLOSE"):
@@ -2079,7 +2130,7 @@ def render():
 
     ago = f"last upload {int((time.time() - last) / 60)} min ago" if last else "nothing received yet"
     sub = f"{ago} &middot; showing newest {len(rows)} of {total:,}"
-    return PAGE.format(sub=sub, cards=cards,
+    return PAGE.format(sub=sub, cards=cards, zone=html.escape(zone_name()),
                        rows="".join(out) or '<tr><td colspan="5" class="empty">'
                                             'No events yet. Point a door at this server.</td></tr>')
 
@@ -2313,6 +2364,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
         return None
 
     def _json(self, code, payload):
+        # The dashboard's own endpoints (/api/command, /api/notify,
+        # /api/voice/timers) answer {"ok": true, ...} or {"ok": false,
+        # "error": "<why>"}, and the page reads exactly those two keys. The
+        # voice platforms' endpoints and /oauth/token answer in their own
+        # protocols' shapes instead ({"error": "invalid_grant"} is RFC 6749's),
+        # and must stay that way.
         return self._send(code, json.dumps(payload) + "\n",
                           "application/json; charset=utf-8")
 
@@ -2394,8 +2451,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
         # door that can now be opened from a browser.
         self.log_message("CONTROL from %s: %s -> %s", self.client_address[0], command, msg)
         if ok:
-            notify_command(device, command, who, f"the dashboard ({self.client_address[0]})")
-        return self._json(200 if ok else 400, {"ok": ok, "queued": ok, "message": msg})
+            notify_command(device, command, who,
+                           f"{source_label('dashboard')} ({self.client_address[0]})")
+        # A refusal carries "error", like every other refusal on this endpoint.
+        # It used to carry "message", and the page, reading "error", showed a
+        # queue refusal as "Refused: unknown".
+        return self._json(200 if ok else 400,
+                          {"ok": True, "queued": True, "message": msg} if ok
+                          else {"ok": False, "queued": False, "error": msg})
 
     def _handle_notify(self):
         """PRIVATE. Start or end a quiet period for this server's email.
@@ -2738,7 +2801,7 @@ def main():
             return
         print(f"{'first seen':20} {'version':9} {'commit':9} {'build':22} {'boots':>6}  how")
         for r in rows:
-            when = dt.datetime.fromtimestamp(r["first_seen"]).strftime("%Y-%m-%d %H:%M:%S")
+            when = when_text(r["first_seen"], seconds=True)
             print(f"{when:20} {r['version'] or '?':9} {(r['git'] if 'git' in r.keys() else None) or '-':9} "
                   f"{r['build'] or '?':22} {r['boots'] if r['boots'] is not None else '?':>6}  "
                   f"{r['via'] or ''}")
@@ -2780,7 +2843,7 @@ def main():
             # The same notification as the web path. Somebody with a shell on
             # the server opening the door is no less worth telling people about
             # than somebody with a browser — arguably more.
-            notify_command(target, cmd, os.environ.get("USER", ""), "the command line")
+            notify_command(target, cmd, os.environ.get("USER", ""), source_label("cli"))
 
         if args.doors:
             # The watchdog's own health, FIRST and unconditionally. It is the
@@ -2827,7 +2890,7 @@ def main():
                 print("No discovery table has been uploaded.")
                 print("Ask for one with:  --queue scan")
             for r in rows:
-                when = dt.datetime.fromtimestamp(r["epoch"]).strftime("%Y-%m-%d %H:%M")
+                when = when_text(r["epoch"])
                 print(f"{r['device']} — discovery table at {when}\n")
                 print(r["text"])
 
@@ -2839,14 +2902,14 @@ def main():
             if not rows:
                 print("no commands queued or sent")
             for r in rows:
-                when = dt.datetime.fromtimestamp(r["queued"]).strftime("%Y-%m-%d %H:%M")
+                when = when_text(r["queued"])
                 if r["ack"]:
                     state = f"acked: {r['ack']}"
                 elif r["delivered"]:
                     state = "delivered, awaiting the next upload for the result"
                 else:
                     state = "QUEUED — waiting for the door to call in"
-                frm = (r["source"] or "?") + (f" {r['who']}" if r["who"] else "")
+                frm = source_label(r["source"]) + (f" {r['who']}" if r["who"] else "")
                 print(f"  #{r['id']:<4} {when}  {r['device']:<14} {r['command']:<34} "
                       f"[{frm}]  {state}")
         raise SystemExit(0)

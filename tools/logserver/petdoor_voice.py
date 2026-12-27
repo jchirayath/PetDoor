@@ -54,7 +54,8 @@ Everything is configured by environment, like the rest of the server:
   PETDOOR_VOICE_LINK_DAYS            default 180, 1 to 365
   PETDOOR_VOICE_NAME                 what the assistants call it; "Pet door"
   PETDOOR_VOICE_DEVICE               which door, when more than one is known
-  PETDOOR_TZ                         IANA zone for "at 7 am"; else the server's
+  PETDOOR_TZ                         IANA zone for "at 7 am", and for every
+                                     time the server shows; else the server's
 
 docs/VOICE.md is the design and the setup.
 """
@@ -249,14 +250,9 @@ def target_device():
 
 
 def tz():
-    name = _env("PETDOOR_TZ")
-    if name:
-        try:
-            from zoneinfo import ZoneInfo
-            return ZoneInfo(name)
-        except Exception:                               # noqa: BLE001
-            pass
-    return dt.datetime.now().astimezone().tzinfo
+    # The server's display zone, so "at 7 am" and every time the server
+    # prints agree. This module chose it alone until they did not.
+    return _S.display_zone()
 
 
 def _log(msg):
@@ -278,9 +274,8 @@ def _log(msg):
 #   google       Google Home
 #   dashboard    a person on the dashboard, acting on voice timers
 #   server       the server itself, about the voice side (unknown token, ...)
-SOURCES = {"alexa": "Alexa", "alexa-skill": "the Pet Door skill on Alexa",
-           "alexa-timer": "a timer set through Alexa", "google": "Google Home",
-           "dashboard": "the dashboard", "server": "the server"}
+# Their display names are the server's SOURCE_LABEL, the one table every page,
+# mail and listing reads; this module kept its own until they disagreed.
 VOICE_LOG_KEEP = 5000
 # Rows nobody authenticated for (a forged token, an unlinked speaker) are
 # capped separately: anyone on the internet can make them, and they must not
@@ -384,7 +379,7 @@ def offline_message(st):
 def act(action, who, source, now=None):
     """Queue `door open|close|auto` for the door. Returns (ok, message).
 
-    `source` is a key of SOURCES; it is stored with the command, so the
+    `source` is a key of the server's SOURCE_LABEL; it is stored with the command, so the
     dashboard can show that Alexa asked rather than a button.
 
     An undelivered command in the OTHER direction is withdrawn first: "open",
@@ -423,7 +418,7 @@ def act(action, who, source, now=None):
            f"{cmd} -> {msg}" + (f" (withdrew {dropped} undelivered opposite)"
                                 if dropped else ""), who, ok, now)
     if ok:
-        _S.notify_command(dev, cmd, who, SOURCES.get(source, source))
+        _S.notify_command(dev, cmd, who, _S.source_label(source))
     return ok, msg
 
 
@@ -483,7 +478,7 @@ def cancel_timers(who, now=None, platform="alexa-skill", timer_id=None):
     dev = target_device()
     sql = ("UPDATE timers SET cancelled=?, result=? WHERE device=? "
            "AND fired IS NULL AND cancelled IS NULL")
-    args = [now, f"cancelled by {who} from {SOURCES.get(platform, platform)}", dev]
+    args = [now, f"cancelled by {who} from {_S.source_label(platform)}", dev]
     if timer_id is not None:
         sql += " AND id=?"
         args.append(int(timer_id))
@@ -1805,7 +1800,7 @@ def cli(args):
     if args.voice_links:
         rows = listing()
         for r in rows:
-            when = dt.datetime.fromtimestamp(r["created"]).strftime("%Y-%m-%d %H:%M")
+            when = _S.when_text(r["created"])
             print(f"  {r['id']}  {CLIENTS.get(r['client'], r['client']):<13} {when}  {r['who']}")
         print(f"{len(rows)} voice link(s)")
     if args.voice_revoke:
@@ -1817,7 +1812,7 @@ def cli(args):
         if not rows:
             print("no timers")
         for r in rows:
-            when = dt.datetime.fromtimestamp(r["due"], tz()).strftime("%Y-%m-%d %H:%M")
+            when = _S.when_text(r["due"])
             state = (r["result"] or ("cancelled" if r["cancelled"] else
                                      "firing" if r["fired"] else "WAITING"))
             print(f"  #{r['id']:<4} {when}  {r['device']:<14} {ACTIONS[r['action']]:<11} "

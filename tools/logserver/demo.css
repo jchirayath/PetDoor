@@ -195,9 +195,11 @@ section > .note{padding:0 18px 14px}
 .ctlsay{font-size:12.5px;color:var(--ink-2);line-height:1.4}
 /* The heading that separates what acts on the DOOR from what acts on this
    SERVER. A full-weight rule rather than --line-2: it divides two kinds of
-   thing, not two groups of one kind. */
-.ctlsub{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 12px;
-  margin-top:18px;padding-top:13px;border-top:1px solid var(--line)}
+   thing, not two groups of one kind.
+   On the SAME two columns as .ctlgroup: as a flex row its label ran past the
+   136px label column and its sentence started nowhere in particular. */
+.ctlsub{display:grid;grid-template-columns:136px minmax(0,1fr);align-items:baseline;
+  gap:4px 18px;margin-top:18px;padding-top:13px;border-top:1px solid var(--line)}
 button.b-primary{background:var(--in);border-color:var(--in);color:var(--on-in);font-weight:600}
 button.b-primary:hover{border-color:var(--in);filter:brightness(1.08)}
 button.b-outline{border-color:var(--ink-3);color:var(--ink);font-weight:600}
@@ -302,6 +304,7 @@ button[disabled]:hover{border-color:var(--line);background:none;filter:none}
      which is the job the column was doing. */
   .ctlgroup{grid-template-columns:minmax(0,1fr);gap:7px;padding:12px 0}
   .ctlgroup>.glabel{padding-top:0}
+  .ctlsub{grid-template-columns:minmax(0,1fr)}
   /* 44px is the smallest target a thumb hits reliably, and this panel opens
      the door — a mis-tap here is not a typo. The desktop buttons are ~36px,
      which is fine for a pointer and not for a thumb in a coat. */

@@ -15,12 +15,14 @@ No network beyond 127.0.0.1, no real database, no door. Run with tests/server/ru
 """
 import base64
 import http.client
+import io
 import json
 import os
 import sys
 import tempfile
 import threading
 import time
+import urllib.error
 import urllib.parse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -686,6 +688,47 @@ def test_lambda():
           and r["event"]["header"]["correlationToken"] == "c", "a failure is an Alexa error")
     r = L.unreachable({"request": {"type": "IntentRequest"}}, "x")
     check("outputSpeech" in r["response"], "and for a question, a sentence")
+
+    # It logs one line per request, and never the token.
+    import contextlib
+    secret = "Atza|do-not-log-me"
+    ev = {"directive": {"header": {"namespace": "Alexa.ModeController", "name": "SetMode"},
+                        "endpoint": {"scope": {"token": secret}}}}
+
+    class Down:
+        def open(self, req, timeout=None):
+            raise urllib.error.URLError("timed out")
+
+    class Up:
+        def open(self, req, timeout=None):
+            body = io.BytesIO(b'{"event": {}}')
+            body.status = 200
+            return contextlib.nullcontext(body)
+
+    old = os.environ.get("PETDOOR_URL")
+    os.environ["PETDOOR_URL"] = "https://door.example"
+    try:
+        for opener, want in ((Down(), "FAILED: the server could not be reached: URLError"),
+                             (Up(), "ok 200")):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                L.lambda_handler(ev, opener=opener)
+            line = out.getvalue()
+            check(line.startswith("petdoor-relay Alexa.ModeController.SetMode -> " + want),
+                  f"the relay logs what was asked and what became of it ({line.strip()})")
+            check(secret not in line, "and never the token")
+        os.environ["PETDOOR_URL"] = "http://door.example"
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            L.lambda_handler({"request": {"type": "IntentRequest",
+                                          "intent": {"name": "DoorIntent"}}})
+        check("IntentRequest:DoorIntent -> FAILED: PETDOOR_URL" in out.getvalue(),
+              f"a misconfigured relay says so ({out.getvalue().strip()})")
+    finally:
+        if old is None:
+            os.environ.pop("PETDOOR_URL", None)
+        else:
+            os.environ["PETDOOR_URL"] = old
 
 
 for t in (test_oauth, test_alexa_smart_home, test_custom_and_timers, test_google,

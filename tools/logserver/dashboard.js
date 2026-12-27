@@ -41,12 +41,12 @@ const REFUSE={1:"already there",2:"too soon after last move",3:"boot grace perio
 // an ordinary beacon open, and those mean very different things: see CLAUDE.md
 // invariant 20 on why two different facts must not look the same here.
 const SRC={0:"beacon",1:"console",2:"network",3:"fail-safe reversal"};
-// Maintenance window durations offered on the dashboard, in minutes. The
-// firmware accepts any value up to MAINT_MAX_MS (4 h) and REFUSES anything
-// longer rather than shortening it (maintenance.cpp: "Silently shortening a
-// window somebody asked for" is the thing it avoids). So 240 is the last entry
-// that works, and offering 480 here would just produce a refusal in the
-// acknowledgement.
+// Maintenance window durations offered as one-tap buttons, in minutes. The
+// firmware accepts anything up to MAINT_MAX_MS (480 h) and REFUSES longer
+// rather than shortening it (maintenance.cpp: "Silently shortening a window
+// somebody asked for" is the thing it avoids). The buttons stop at 4 h because
+// that is the network console's own ceiling, CONSOLE_MAX_MS; a longer window
+// is typed into the custom box, in hours, up to MAINT_MAX_H below.
 /* The one pill that says who is in charge of this door, in precedence order.
    Both the masthead and the per-door panel call this: they rendered the same
    idea separately once, the hold was added to one of them, and a door HELD
@@ -94,10 +94,12 @@ let voiceTimers=[], voiceLog=[], voiceOn=false;
    page shows it. Each source has its own colour. `alexa` covers what Amazon
    does not distinguish: a spoken Smart Home command, the Alexa app's device
    tile, and an Alexa routine. */
+// Labels are the server's SOURCE_LABEL, word for word (tests/server/test_e2e.py
+// holds them together); the second element is only the chip's colour.
 const SOURCE={
   dashboard:["Dashboard","src-dash"], cli:["Command line","src-cli"],
   alexa:["Alexa","src-alexa"], "alexa-skill":["Alexa skill","src-alexa src-skill"],
-  "alexa-timer":["Alexa timer","src-alexa src-timer"], google:["Google","src-google"],
+  "alexa-timer":["Alexa timer","src-alexa src-timer"], google:["Google Home","src-google"],
   server:["Server","src-cli"]};
 function srcChip(src,who){
   if(!src) return `<span class="src src-none">not recorded</span>`;
@@ -137,6 +139,14 @@ const pad=n=>String(n).padStart(2,"0");
    the following row, so the evening walk shows up as tomorrow's dawn.
 
    Local time is what the reader means by "a day", so use it consistently. */
+/* Named, because the server's own pages and mail use ITS zone (PETDOOR_TZ):
+   the same event can honestly read differently here and in an email, and the
+   label is what makes that a difference of zone rather than a bug. */
+function viewerZone(){
+  try{ const z=Intl.DateTimeFormat().resolvedOptions().timeZone; if(z) return z; }catch(e){}
+  const m=-new Date().getTimezoneOffset();
+  return "UTC"+(m<0?"-":"+")+pad(Math.floor(Math.abs(m)/60))+":"+pad(Math.abs(m)%60);
+}
 const fmtClock=e=>{const d=new Date(e*1000);return pad(d.getHours())+":"+pad(d.getMinutes())};
 const fmtDate=e=>{const d=new Date(e*1000);return d.getFullYear()+"-"+pad(d.getMonth()+1)+"-"+pad(d.getDate())};
 const dayKey=e=>fmtDate(e);
@@ -581,39 +591,42 @@ function renderDoors(devs){
 const SETTINGS=[
   {g:"Detection", rows:[
     {verb:"thresholds", lab:"Signal thresholds",
-     sub:"dBm. Opens above the first, closes below the second",
-     f:[{c:"enter",min:-120,max:0,ph:"-65"},{c:"exit",min:-120,max:0,ph:"-75"}]},
+     sub:"dBm: open at or above / close at or below",
+     // `enter`/`exit` are the door's own keys for these, kept because they are
+     // in every stored config line. What a person reads is open at / close at,
+     // which is what the console has always called them.
+     f:[{c:"enter",l:"open at",min:-120,max:0,ph:"-65"},{c:"exit",l:"close at",min:-120,max:0,ph:"-75"}]},
     {verb:"filter", lab:"Close filter",
      sub:"median window (odd, 1-15) and smoothing (0-1). Slower = steadier",
-     f:[{c:"fwin",min:1,max:15,step:2,ph:"7"},{c:"falpha",min:0.01,max:1,step:0.01,ph:"0.35"}]},
+     f:[{c:"fwin",l:"window",min:1,max:15,step:2,ph:"7"},{c:"falpha",l:"alpha",min:0.01,max:1,step:0.01,ph:"0.35"}]},
     {verb:"openfilter", lab:"Open filter",
      sub:"must never be slower than the close filter, or a departure is noticed before an arrival",
-     f:[{c:"owin",min:1,max:15,step:2,ph:"1"},{c:"oalpha",min:0.01,max:1,step:0.01,ph:"0.90"}]},
+     f:[{c:"owin",l:"window",min:1,max:15,step:2,ph:"1"},{c:"oalpha",l:"alpha",min:0.01,max:1,step:0.01,ph:"0.90"}]},
   ]},
   {g:"Timing", rows:[
     {verb:"dwell", lab:"Dwell and lockout",
      sub:"ms near before opening / ms away before closing / ms between actuations",
-     f:[{c:"dopen",min:100,max:600000,ph:"1500"},{c:"dclose",min:100,max:600000,ph:"15000"},
-        {c:"dmin",min:100,max:600000,ph:"5000"}]},
+     f:[{c:"dopen",l:"open after",min:100,max:600000,ph:"1500"},{c:"dclose",l:"close after",min:100,max:600000,ph:"15000"},
+        {c:"dmin",l:"lockout",min:100,max:600000,ph:"5000"}]},
     // Two values, as the door has stored them since upright mounting showed
     // the legs differ by seconds (CLAUDE.md, "The reference door"). One box
     // showed only the open leg, so a calibrated close was invisible here.
     {verb:"travel", lab:"Door travel time",
      sub:"ms to open / ms to close. The arrival deadline with limit switches; drives the moving LED and the buzzer. 0 = announce nothing",
-     f:[{c:"topen",min:0,max:120000,ph:"15000"},{c:"tclose",min:0,max:120000,ph:"15000"}]},
+     f:[{c:"topen",l:"open",min:0,max:120000,ph:"15000"},{c:"tclose",l:"close",min:0,max:120000,ph:"15000"}]},
     {verb:"wake", lab:"Wake press",
      sub:"ms idle after which an extra press wakes a sleeping controller. 0 = off, else 5000-3600000",
      f:[{c:"wake",min:0,max:3600000,ph:"30000"}]},
     {verb:"retry", lab:"Stalled close",
      sub:"minutes between attempts / attempts before it stays open and says so. A stalled close always fails open",
-     f:[{c:"retrymin",min:1,max:1440,ph:"5"},{c:"retrymax",min:1,max:10,ph:"3"}]},
+     f:[{c:"retrymin",l:"minutes",min:1,max:1440,ph:"5"},{c:"retrymax",l:"attempts",min:1,max:10,ph:"3"}]},
   ]},
   {g:"Calling in", rows:[
     {verb:"upload", lab:"How often the door reports",
      sub:"ms quiet before uploading / minimum gap between uploads / heartbeat (0 = off). The middle one is the trade: lower means commands arrive sooner, at the cost of radio time the beacon scan would have had",
-     f:[{c:"upsettle",min:5000,max:300000,ph:"60000"},
-        {c:"upmin",min:60000,max:3600000,ph:"300000"},
-        {c:"upbeat",min:0,max:21600000,ph:"1800000"}]},
+     f:[{c:"upsettle",l:"quiet",min:5000,max:300000,ph:"60000"},
+        {c:"upmin",l:"minimum gap",min:60000,max:3600000,ph:"300000"},
+        {c:"upbeat",l:"heartbeat",min:0,max:21600000,ph:"1800000"}]},
   ]},
   {g:"Relay", rows:[
     {verb:"pulse", lab:"Pulse length",
@@ -621,7 +634,7 @@ const SETTINGS=[
      f:[{c:"pulse",min:50,max:10000,ph:"1000"}]},
     {verb:"presses", lab:"Presses per actuation",
      sub:"1-3, and ms between them. A blind retry \u2014 see the docs before raising it",
-     f:[{c:"pcount",min:1,max:3,ph:"1"},{c:"pgap",min:200,max:5000,ph:"1000"}]},
+     f:[{c:"pcount",l:"count",min:1,max:3,ph:"1"},{c:"pgap",l:"gap",min:200,max:5000,ph:"1000"}]},
     {verb:"gap", lab:"Interlock dead time",
      sub:"ms with both relays released before either fires. Protects the motor",
      f:[{c:"igap",min:100,max:5000,ph:"250"}]},
@@ -713,7 +726,7 @@ function renderSettings(){
         return `<input type="number" data-verb="${r.verb}" data-k="${f.c}"
           min="${f.min}" max="${f.max}" step="${f.step||1}"
           value="${cur!==undefined?esc(cur):""}" placeholder="${esc(f.ph)}"
-          aria-label="${esc(r.lab)} ${esc(f.c)}">`;
+          aria-label="${esc(r.lab)}: ${esc(f.l||f.c)}">`;
       }).join("");
       html+=`<div class="srow"><div class="lab">${esc(r.lab)}<small>${esc(r.sub)}</small></div>`
         +inputs
@@ -743,7 +756,10 @@ function renderSettings(){
   // having it here before the hardware exists.
   const sOpen=cfg.sopen, sShut=cfg.sshut, sLow=cfg.slow;
   const fitted=(sOpen!==undefined&&+sOpen>=0)||(sShut!==undefined&&+sShut>=0);
-  html+=`<div class="setgrp"><h3>Limit switches</h3><div class="srow">`
+  // "Sensors": the limit switches and the vibration sensor, which answer the
+  // two halves of one question — did it start moving, did it arrive. The
+  // vibration pin used to be settable only from the console.
+  html+=`<div class="setgrp"><h3>Sensors</h3><div class="srow">`
     +`<div class="lab">Position sensors<small>GPIO for the OPEN end and the CLOSED end, or -1 for an end with no switch. `
     +`Until one is fitted the door is open loop and only knows what it commanded.</small></div>`
     +`<input type="number" id="sn-open" min="-1" max="48" step="1" placeholder="-1"
@@ -758,6 +774,11 @@ function renderSettings(){
     +(fitted?"":`<p class="note" data-u="mt0">Not fitted yet. Wire a reed switch from each `
       +`GPIO to GND, set the pins here, and the door starts measuring its own position \u2014 `
       +`the arrival chime stops being a stopwatch and a swallowed button press becomes visible.</p>`)
+    +`<div class="srow"><div class="lab">Vibration sensor<small>GPIO of the sensor's DO pin, or -1 for none. `
+    +`Says the door STARTED moving, seconds before a limit switch can say it arrived.</small></div>`
+    +`<input type="number" id="vb-pin" min="-1" max="39" step="1" placeholder="-1"
+        value="${cfg.vib!==undefined?esc(cfg.vib):""}" aria-label="Vibration sensor GPIO">`
+    +`<button data-apply="vibration">Apply</button></div>`
     +`</div>`;
 
   // Things that lose state or take the door off the air. Each asks first.
@@ -795,6 +816,10 @@ function applySetting(verb,host){
     const o=$("sn-open").value.trim(), c=$("sn-shut").value.trim();
     if(o===""||c===""){say.className="said bad";say.textContent="Give both pins — use -1 for an end with no switch.";return;}
     cmd = (+o < 0 && +c < 0) ? "sensors off" : `sensors ${o} ${c} ${$("sn-pol").value}`;
+  }else if(verb==="vibration"){
+    const pin=$("vb-pin").value.trim();
+    if(pin===""){say.className="said bad";say.textContent="Give the vibration sensor a GPIO pin, or -1 for none.";return;}
+    cmd = (+pin < 0) ? "vibration off" : `vibration ${pin}`;
   }else if(verb==="buzzer"){
     const pin=$("bz-pin").value.trim();
     if(pin==="") {say.className="said bad";say.textContent="Give the buzzer a GPIO pin, or -1 for none.";return;}
@@ -1114,21 +1139,20 @@ function renderControl(){
   // the page; Close is the other real actuation; the rest move nothing and
   // recede. Six equally-coloured buttons say "pick one of these six".
   const buttons='<div class="ctlgroups">'
+    // ONE row. There used to be a second, "Hold position", whose Hold open /
+    // Hold closed sent `lock open` / `lock close`. Once Open and Close also
+    // took manual control until Auto, the two rows did the same thing — and
+    // only the second one warned that a door held CLOSED shuts an animal out.
+    // So the warning moved onto Close, and the server insists on it.
     +group("Door",
         b("door open","Open","b-primary",false)
-       +b("door close","Close","b-outline",false)
-       +b("door auto","Auto","b-quiet",false))
+       +`<button class="b-outline" data-cmd="door close" data-confirm="Close the door and take manual control? An animal outside WILL NOT BE ABLE TO GET IN until you press Auto, and nothing automatic will correct that. It survives a reboot and a power cut.">Close</button>`
+       // Never disabled: firmware older than the ovr= field reports nothing, and a
+       // greyed-out Auto would then be no way back at all.
+       +b("door auto",holdOn?"Back to auto":"Auto",holdOn?"b-outline":"b-quiet",false))
     +group("Collar access",
         b("lock","Lock","b-danger",locked)
        +b("unlock","Unlock","b-quiet",!locked))
-    // Separate from "Collar access" on purpose: that stops the collar opening
-    // the door, this stops the door deciding anything at all. Both confirm,
-    // and held-closed confirms in the strongest terms the dialog allows,
-    // because nothing about it expires.
-    +group("Hold position",
-        `<button class="b-outline" data-cmd="lock open" data-confirm="Open the door and take manual control? It opens now, and nothing automatic will move it again — not the collar, not the close dwell, not the schedule. This SURVIVES A REBOOT. Hand it back with Auto.">Hold open</button>`
-       +`<button class="act-lock" data-cmd="lock close" data-confirm="Close the door and take manual control? An animal outside WILL NOT BE ABLE TO GET IN, and nothing will correct that. This survives a reboot and a power cut. Hand it back with Auto. Are you sure?">Hold closed</button>`
-       +(holdOn?`<button class="b-quiet" data-cmd="door auto">Back to auto</button>`:""))
     // One group, because it is one device. "Sound" and "Check" were separate
     // rows holding three buttons between them, which read as two unrelated
     // things and cost a label apiece — and `beep` is not really a check of
@@ -1148,13 +1172,13 @@ function renderControl(){
             // Where to point a console. Shown only while a window is open,
             // because that is the only time anything is listening there.
             +(st.ip&&st.ip!=="-"?`<span class="glabel" data-u="self-c">console: ${esc(st.ip)}:23</span>`:"")
-            // One button per duration rather than a free-text box, on purpose.
-            // The firmware takes any number of minutes up to MAINT_MAX_MS (4 h),
-            // but the comment above is the reason not to offer a bare field: the
-            // safety property is that the window ENDS BY ITSELF, and a control
-            // that does not state its own duration invites leaving it on. A
-            // button that says "4 h" cannot be misread; a box showing "240"
-            // can.
+            // Buttons that name their duration, with a box only as the last
+            // resort. The firmware takes any number of minutes up to
+            // MAINT_MAX_MS (480 h), but the safety property is that the window
+            // ENDS BY ITSELF, and a control that does not state its own
+            // duration invites leaving it on. A button that says "4 h" cannot
+            // be misread; a box showing "240" can, which is why the box is in
+            // hours and starts at 0.
           // Presets first, custom last: the presets are what gets pressed, and a
           // box defaulting to a real duration invites pressing Start without
           // reading it. It defaults to 0, which the handler refuses — so the
@@ -1218,8 +1242,8 @@ function renderControl(){
     // rule: this note used to describe Open and Close as one button press,
     // and leave out that the collar then stops moving the door.
     +`<p class="note"><b>Open</b> and <b>Close</b> move the door and take <b>manual control</b>: `
-    +`the collar stops moving it until you press <b>Auto</b>. <b>Hold open</b> and <b>Hold closed</b> `
-    +`do the same, but drive the door even when it believes it is already there. `
+    +`the collar stops moving it until you press <b>Auto</b>, even across a reboot. `
+    +`Close asks first, because a door held closed keeps an animal out. `
     +`<b>Lock</b> stops the collar opening the door at all — it does not stop an open door closing.<br>`
     +`Nothing here is instant: the door collects commands when it next calls in, usually within `
     +`five minutes, and sooner if the collar is away. Until then you can cancel.</p>`
@@ -1441,6 +1465,7 @@ function renderBanner(){
   const qleft=quietLeft();
   if(qleft) bits.push(fact("Email","quiet "+qleft,"stale"));
   bits.push(fact("Refreshed",'<span id="live">just now</span>'));
+  bits.push(fact("Times in",escHtml(viewerZone())));
   // Hidden on a phone: it is an OTA-time detail, and nobody pushes firmware
   // from one. Dropping it saves a whole wrapped row where space is tightest.
   if(d.door_ip) bits.push(fact("Push to",`<span class="mono" data-u="fs12">${esc(d.door_ip)}</span>`,"wide-only"));

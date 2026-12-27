@@ -443,7 +443,7 @@ If you set `DOOR_TRAVEL_MS` and the lockout is too short, the banner says so:
 
 ```
 door travel   : 15000 ms (announced on the LED and buzzer)
-!! min interval (2000 ms) is SHORTER than door travel (15000 ms).
+!! lockout (2000 ms) is SHORTER than door travel (15000 ms).
 !! A reversing command can land mid-travel; most controllers
 !! read that as STOP, leaving the door parked half open.
 ```

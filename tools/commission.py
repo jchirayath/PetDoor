@@ -146,6 +146,19 @@ class Console:
         os.write(self.fd, (text + "\r").encode())
         return self.read_for(settle)
 
+    def in_timing_menu(self, text, settle=2.0):
+        """Open the timing menu, run ONE command in it, and leave again.
+
+        Every submenu now stays open after a command, until `q` or an empty
+        line, so a command no longer drops back to the top level by itself.
+        The explicit `q` is what returns here; without it the next 's' would
+        be typed into the menu's line buffer instead of asking for status.
+        """
+        out = self.key("w", settle=2.0)
+        out += self.line(text, settle=settle)
+        out += self.line("q", settle=1.0)
+        return out
+
     def status(self, seconds=6.0):
         """Send 's' and parse the status block into a dict.
 
@@ -499,26 +512,23 @@ def group_beeps(con, args):
         # 'w' ALONE, then confirm the header came back, then the line. The
         # documented dance, and the only safe one.
         out = con.key("w", settle=2.5)
-        if "dwell / timing" not in out:
+        if "---- timing ----" not in out:
             record("beeps", "timing menu opens", FAIL, "no menu header; aborting this group")
             return
         record("beeps", "timing menu opens", PASS)
         def replay_beep():
-            con.key("w", settle=2.0)
-            con.line("beep", settle=3.0)
+            con.in_timing_menu("beep", settle=3.0)
 
         con.line("beep", settle=3.0)
+        con.line("q", settle=1.0)
         heard = confirm("Did you hear THREE even beeps?", retry=replay_beep)
         record("beeps", "buzzer sounds", PASS if heard else (SKIP if heard is None else FAIL))
         def replay_led():
-            con.key("w", settle=2.0)
-            con.line("led", settle=3.0)
+            con.in_timing_menu("led", settle=3.0)
 
-        con.key("w", settle=2.0)
-        con.line("led", settle=3.0)
+        con.in_timing_menu("led", settle=3.0)
         seen = confirm("Did you see THREE flashes of the status LED?", retry=replay_led)
         record("beeps", "status LED flashes", PASS if seen else (SKIP if seen is None else FAIL))
-        con.line("q", settle=1.5)          # leave the submenu deliberately
         f2, _fl, t2 = con.status()
         record("beeps", "returned to the top level",
                PASS if "---- status ----" in t2 else FAIL)
@@ -585,12 +595,13 @@ def group_mute(con, args):
     was_muted = "MUTED" in flags0 or "MUTED" in text0
 
     out = con.key("w", settle=2.5)
-    if "dwell / timing" not in out:
+    if "---- timing ----" not in out:
         record("mute", "timing menu opens", FAIL, "no menu header; aborting this group")
         return
     record("mute", "timing menu opens", PASS)
 
     con.line("mute", settle=2.5)
+    con.line("q", settle=1.0)
     _f, flags, text = con.status()
     now_muted = "MUTED" in flags or "MUTED" in text
     record("mute", "'mute' takes effect", PASS if now_muted else FAIL,
@@ -599,11 +610,9 @@ def group_mute(con, args):
     # The promise mute makes is specifically that it spares the alarms. Checked
     # by ear, because the distinction is audible and nothing else can see it.
     if now_muted:
-        con.key("w", settle=2.0)
-        con.line("beep", settle=3.0)
+        con.in_timing_menu("beep", settle=3.0)
         def replay_muted_beep():
-            con.key("w", settle=2.0)
-            con.line("beep", settle=3.0)
+            con.in_timing_menu("beep", settle=3.0)
 
         heard = confirm("The test beep is deliberately NOT a routine sound, so it "
                         "should STILL sound even though the door is muted. "
@@ -615,8 +624,7 @@ def group_mute(con, args):
                                "look broken, and one that silences faults hides "
                                "a door that cannot shut an animal in")
 
-    con.key("w", settle=2.0)
-    con.line("unmute", settle=2.5)
+    con.in_timing_menu("unmute", settle=2.5)
     _f2, flags2, text2 = con.status()
     still = "MUTED" in flags2 or "MUTED" in text2
     record("mute", "'unmute' restores sound", PASS if not still else FAIL)
@@ -624,8 +632,7 @@ def group_mute(con, args):
     # Put it back if the door arrived muted; restore() handles the warning if
     # this cannot be done.
     if was_muted and not still:
-        con.key("w", settle=2.0)
-        con.line("mute", settle=2.0)
+        con.in_timing_menu("mute", settle=2.0)
 
 
 def group_movement(con, args):
