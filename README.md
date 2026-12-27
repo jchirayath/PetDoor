@@ -707,6 +707,7 @@ See [docs/CONFIGURATION.md](docs/CONFIGURATION.md) for all of them.
 - [Flashing from a laptop](docs/FLASHING.md) — the field procedure, tools to bring, and what to do before you leave the desk
 - [Remote management](docs/REMOTE-CONFIG.md) — change settings and push firmware on a door you can no longer reach
 - [Web dashboard](docs/WEB-DASHBOARD.md) — *optional* — self-host the charts, control the door from a browser, and get an email when somebody does
+- [Alexa and Google Home](docs/VOICE.md) — *optional* — "open the pet door", "close in 30 minutes", "go back to automatic", through the same command queue as the dashboard
 - [Portal](docs/PORTAL.md) — *optional* — the same charts, hosted, with nothing to run
 - [Troubleshooting](docs/TROUBLESHOOTING.md) — when it does not work
 - [Safety](docs/SAFETY.md) — read before connecting a motor

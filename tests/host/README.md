@@ -64,11 +64,15 @@ the shim grows by one method, which is the behaviour we want. It reproduces the
 one semantic that matters: `String(const char *)` stops at a NUL and
 `String(buf, len)` does not.
 
-## What is not covered
+## What is not covered here
 
-Everything that needs the chip or the radio: the actuation state machine
-(`actuator.*`), the proximity filters (`proximity.*` — testable in principle,
-not yet done), the BLE scanner itself, and anything touching NVS, WiFi or a
-relay. Those are still verified by compiling and by running the door. The
-firmware's safety invariants are additionally checked by CI, which asserts the
-`static_assert`s actually refuse to compile — see `.github/workflows/build.yml`.
+The proximity filters are covered by `test_proximity.cpp` in this directory.
+The actuation state machine, the door decision, calibration and the remote
+channel's signatures are covered by `tests/sim/`, which runs those modules
+against a model of the reference door. The log server, end to end, is covered
+by `tests/server/`. Run them all with `tests/run.sh`.
+
+Still covered only by compiling and running the door: the BLE scanner itself,
+WiFi scheduling, and anything that needs a real radio or relay. The firmware's
+safety invariants are additionally checked by CI, which asserts the
+`static_assert`s actually refuse to compile. See `.github/workflows/build.yml`.

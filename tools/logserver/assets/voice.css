@@ -1,0 +1,12 @@
+/* The account-linking page (/oauth/link). Its own file because the vhost's
+   Content-Security-Policy refuses inline styles, and that is the right call. */
+body.voice{margin:0;padding:24px;background:var(--ground);color:var(--ink);
+  font:16px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}
+body.voice main{max-width:34rem;margin:6vh auto;background:var(--panel);
+  border:1px solid var(--line);border-radius:var(--r-l);padding:24px 28px;box-shadow:var(--shadow)}
+body.voice h1{font-size:1.35rem;margin:0 0 .8rem}
+body.voice ul{padding-left:1.2rem}
+body.voice .warn{border-left:4px solid var(--out);padding-left:.8rem;color:var(--ink-2)}
+body.voice button{font:inherit;padding:.6rem 1.3rem;margin:.4rem .5rem .2rem 0;
+  border-radius:var(--r-s);border:1px solid var(--line);background:var(--panel);color:var(--ink);cursor:pointer}
+body.voice button.go{background:var(--in);border-color:var(--in);color:var(--on-in)}

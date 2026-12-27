@@ -39,7 +39,7 @@ jobs:
   # ASan/UBSan here (TEST-10) as well as unit tested.
   host-tests:
     runs-on: ubuntu-latest
-    name: host tests (beacon, proximity, sensor verdicts, fuzz, server alerting)
+    name: host tests (beacon, proximity, door simulation, server, end to end)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # Ubuntu's clang ships the libFuzzer runtime, so CI gets real
@@ -47,16 +47,18 @@ jobs:
       # driver. run.sh picks whichever is available.
       - name: Install clang (for libFuzzer)
         run: sudo apt-get update -qq && sudo apt-get install -y clang
-      - name: Unit tests, fuzz and the BLE-adapter guard
+      # One step for every suite, through the same runner as a laptop:
+      #   host    beacon parser, proximity, sensor verdicts, fuzz, adapter guard
+      #   sim     door/actuator/policy/calibration against the reference-door model
+      #   server  alerting rules, commissioning parsers, and the end-to-end wire
+      #           test (real server + SMTP sink + the firmware's own signer)
+      # It fails on a NEW failure or a STALE row in tests/KNOWN_ISSUES.md, and
+      # writes the one issue list into the job summary either way.
+      - name: All test suites, one issue list
         env:
           CXX: clang++
           FUZZ_SECONDS: 60
-        run: tests/host/run.sh
-      # The log server's alerting is state-machine logic in dictionaries, and
-      # both its failure modes are silent: too eager buries the message that
-      # mattered, too shy never mentions the door that stopped reporting.
-      - name: Log server alerting rules
-        run: tests/server/run.sh
+        run: tests/run.sh --report "$GITHUB_STEP_SUMMARY"
 
   compile:
     runs-on: ubuntu-latest
@@ -97,16 +99,21 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: arduino/setup-arduino-cli@81d310742121c928ea9c8bbd407b4217b432ae02 # v2.0.0
+      - uses: arduino/setup-arduino-cli@b3cda96fddef6af6c56b4c5efb5c47e2357935db # v2.1.0
 
       # NimBLE-Arduino is required even for the Bluedroid job: the matrix shares
       # one install step, and every other entry builds the default stack, which
       # needs the library. ble_scanner.cpp #errors out without it.
+      # PINNED, like NimBLE below. Unpinned, this step installed core 4.0.0 the
+      # day it was published, and every compile job went red at once: 4.0's
+      # mbedtls no longer declares mbedtls_md_hmac_* (wire_auth.cpp,
+      # wifi_logger.cpp) and it ships no Bluedroid BLE headers at all. The
+      # firmware targets 3.x; moving to 4.x is a port, not a version bump.
       - name: Install ESP32 core 3.x and NimBLE-Arduino
         run: |
           arduino-cli core update-index \
             --additional-urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
-          arduino-cli core install esp32:esp32 \
+          arduino-cli core install esp32:esp32@3.3.5 \
             --additional-urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
           arduino-cli lib install NimBLE-Arduino@2.5.1
           arduino-cli core list
@@ -207,13 +214,13 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: arduino/setup-arduino-cli@81d310742121c928ea9c8bbd407b4217b432ae02 # v2.0.0
+      - uses: arduino/setup-arduino-cli@b3cda96fddef6af6c56b4c5efb5c47e2357935db # v2.1.0
 
       - name: Install ESP32 core 3.x and NimBLE-Arduino
         run: |
           arduino-cli core update-index \
             --additional-urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
-          arduino-cli core install esp32:esp32 \
+          arduino-cli core install esp32:esp32@3.3.5 \
             --additional-urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
           arduino-cli lib install NimBLE-Arduino@2.5.1
 
