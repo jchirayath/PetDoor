@@ -26,6 +26,7 @@ import http.client
 import importlib.util
 import json
 import os
+import re
 import socketserver
 import subprocess
 import sys
@@ -432,6 +433,53 @@ def test_the_dashboard_installs_as_a_phone_app():
     status, page = get("/dashboard")
     check('rel="manifest"' in page and 'name="viewport"' in page,
           "the dashboard links the manifest and has a viewport, or a phone renders it desktop-wide")
+
+
+def test_every_refusal_from_the_panel_says_why_in_one_key():
+    """/api/command answers {ok: false, error: why}, whichever check refused.
+
+    The queue's own refusal used to come back as "message", and the page,
+    reading "error", showed it as "Refused: unknown".
+    """
+    dev = "e2e-refuse"
+    upload(dev, door_day("day"))
+    MAILS.clear()
+    code, out = command({"command": "door close", "device": dev})
+    check(code == 400 and out.get("confirm_required") and out.get("error"),
+          f"`door close` without a confirmation is refused, and says so ({out})")
+    code, out = command({"command": "door close", "device": dev, "confirm": True})
+    check(code == 200 and out.get("queued"), f"confirmed, it is queued ({out})")
+
+    real = srv.queue_command
+    srv.queue_command = lambda *a, **k: (False, "the queue said no")
+    try:
+        code, out = command({"command": "beep", "device": dev})
+    finally:
+        srv.queue_command = real
+    check(code == 400 and out.get("ok") is False and out.get("error") == "the queue said no"
+          and "message" not in out, f"a queue refusal carries 'error' ({out})")
+
+
+def test_every_source_has_one_name_everywhere():
+    """The dashboard's chips, the mail and the CLI name a source the same way.
+
+    They were three tables. One door command read "Google" on a chip,
+    "Google Home" in the mail and "google" in --commands, and "the Pet Door
+    skill on Alexa" in one place was "Alexa skill" in another. The server's
+    SOURCE_LABEL is now the one table; this holds the dashboard's copy to it.
+    """
+    js = open(os.path.join(SERVER_DIR, "dashboard.js"), encoding="utf-8").read()
+    block = re.search(r"const SOURCE=\{(.*?)\};", js, re.S)
+    check(block is not None, "found the dashboard's SOURCE table")
+    if block is None:
+        return
+    pairs = dict(re.findall(r'"?([a-z-]+)"?:\["([^"]+)"', block.group(1)))
+    check(pairs == srv.SOURCE_LABEL,
+          f"dashboard labels match the server's: {pairs} vs {srv.SOURCE_LABEL}")
+    check(set(srv.COMMAND_SOURCES) <= set(srv.SOURCE_LABEL),
+          "every source a command may carry has a label")
+    check(srv.source_label(None) == "not recorded" and srv.source_label("new") == "new",
+          "a missing source says so, and an unknown one is shown as stored")
 
 
 def main():

@@ -384,6 +384,55 @@ def test_lock_takes_a_position_and_only_a_valid_one():
           "a bare `lock` does NOT, or the existing Lock button breaks")
 
 
+def test_the_server_writes_every_time_in_one_named_zone():
+    """/table, mail and the CLI use PETDOOR_TZ, and say which zone it is.
+
+    They used to mix UTC, the server's zone and PETDOOR_TZ, so one event could
+    be quoted at three different hours with nothing to say why.
+    """
+    old = os.environ.get("PETDOOR_TZ")
+    os.environ["PETDOOR_TZ"] = "America/Los_Angeles"
+    try:
+        check(srv.when_text(0) == "1969-12-31 16:00 PST",
+              "a time is written in PETDOOR_TZ and names it (%r)" % srv.when_text(0))
+        check(srv.when_text(0, zone=False) == "1969-12-31 16:00",
+              "a table cell can leave the zone to its column header")
+        check(srv.quiet_label(86400).endswith("PST"),
+              "a quiet period's end is quoted in the same zone (%r)" % srv.quiet_label(86400))
+        check(srv.zone_name() in ("PST", "PDT"), "and the zone has a short name")
+        srv.voice.bind(srv)
+        check(str(srv.voice.tz()) == "America/Los_Angeles",
+              "voice timers use the same zone")
+    finally:
+        if old is None:
+            os.environ.pop("PETDOOR_TZ", None)
+        else:
+            os.environ["PETDOOR_TZ"] = old
+
+
+def test_door_close_asks_because_it_holds_the_door_shut():
+    """`door close` takes manual control exactly as `lock close` does.
+
+    The Controls tab had both, in two rows, and only the second warned. The
+    rows were merged; the warning went onto Close, and the server insists on
+    it so that a hand-built request cannot skip the question.
+    """
+    check(srv.web_command_needs_confirm("door close"),
+          "`door close` needs confirming — nothing automatic reopens it")
+    check(not srv.web_command_needs_confirm("door open"),
+          "`door open` does not: its failure is a door left open")
+    check(not srv.web_command_needs_confirm("door auto"),
+          "`door auto` does not: it hands the door back")
+    js = open(os.path.join(HERE, "..", "..", "tools", "logserver", "dashboard.js"),
+              encoding="utf-8").read()
+    m = re.search(r'data-cmd="door close" data-confirm="([^"]+)"', js)
+    check(m is not None, "the Close button carries its own confirmation")
+    check(m is not None and "WILL NOT BE ABLE TO GET IN" in m.group(1),
+          "and it says what a held-closed door costs")
+    check('data-cmd="lock close"' not in js and 'data-cmd="lock open"' not in js,
+          "the duplicate Hold row is gone from the panel")
+
+
 def test_a_held_closed_door_is_rendered_as_what_it_costs():
     """HOLD detail 2 pins the door shut and never expires.
 
@@ -1230,6 +1279,8 @@ def main():
     test_the_maintenance_range_matches_the_firmware_ceiling()
     test_every_data_cmd_handler_actually_sends_the_confirmation()
     test_lock_takes_a_position_and_only_a_valid_one()
+    test_door_close_asks_because_it_holds_the_door_shut()
+    test_the_server_writes_every_time_in_one_named_zone()
     test_a_held_closed_door_is_rendered_as_what_it_costs()
     test_held_closed_mails_on_arrival_and_held_open_is_quieter()
     test_a_still_held_closed_door_keeps_being_announced()

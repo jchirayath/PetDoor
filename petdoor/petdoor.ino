@@ -210,6 +210,47 @@ enum EntryMode { ENTRY_NONE, ENTRY_MAC, ENTRY_THRESH, ENTRY_TIMING, ENTRY_FILTER
 EntryMode g_entry = ENTRY_NONE;
 char g_macLine[192];
 uint16_t g_macLineLen = 0;
+// The \r of a \r\n pair has already submitted the line; its \n must not then
+// read as an empty line, or a CRLF terminal leaves every menu after one command.
+bool g_lastWasCR = false;
+
+const char *menuName() {
+  switch (g_entry) {
+    case ENTRY_MAC: return "beacon MAC";
+    case ENTRY_THRESH: return "thresholds";
+    case ENTRY_TIMING: return "timing";
+    case ENTRY_FILTER: return "filter";
+    case ENTRY_SCHEDULE: return "schedule";
+    default: return "";
+  }
+}
+
+// Every submenu stays open after a command, until `q` or an empty line. They
+// used to differ: the schedule editor stayed open, the others dropped to the
+// top level after a successful command. Dropping is the dangerous one. The
+// next line typed is then read as single keystrokes, and `o` and `x` move the
+// door. That is how `vibration 33` once became 'r' and 't' on a live door.
+void stayInMenu() {
+  Con.printf("[menu] still in the %s menu: another command, or Enter or q to leave.\r\n> ",
+             menuName());
+}
+
+// The next field of a menu line, or nullptr if there is none. Fields are
+// separated by spaces, as in every remote verb and every other console command.
+// A comma is still accepted, because the thresholds, timing and filter menus
+// used to require one and that is what people have in their notes. Commas stay
+// the separator INSIDE a single field that is a list: MACs, and schedule days.
+const char *nextField(const char *p) {
+  while (*p && *p != ',' && *p != ' ' && *p != '\t') p++;
+  if (!*p) return nullptr;
+  while (*p == ',' || *p == ' ' || *p == '\t') p++;
+  return *p ? p : nullptr;
+}
+
+void leaveMenu() {
+  Con.printf("\r\n[menu] left the %s menu; live output resumed.\r\n", menuName());
+  g_entry = ENTRY_NONE;
+}
 bool g_thresholdsStored = false;
 bool g_timingStored = false;
 bool g_filterStored = false;
@@ -384,7 +425,7 @@ void printBanner() {
       // are runtime-adjustable and can be changed long after compiling.
       const uint32_t longest = tOpen > tClose ? tOpen : tClose;
       if (g_door.minIntervalMs() < longest) {
-        Con.printf("  !! min interval (%lu ms) is SHORTER than door travel (%lu ms).\r\n",
+        Con.printf("  !! lockout (%lu ms) is SHORTER than door travel (%lu ms).\r\n",
                       static_cast<unsigned long>(g_door.minIntervalMs()),
                       static_cast<unsigned long>(longest));
         Con.println(F("  !! A reversing command can land mid-travel; most controllers"));
@@ -820,7 +861,7 @@ void printMacMenu() {
   Con.println(F("    +aa:bb:cc:dd:ee:ff                    add one"));
   Con.println(F("    -2                                    remove entry 2"));
   Con.println(F("    clear                                 forget saved list"));
-  Con.println(F("    q                                     cancel"));
+  Con.println(F("    q                                     leave the menu (so does Enter)"));
   Con.println(F("  (live output is paused while this menu is open)"));
   Con.print(F("> "));
 }
@@ -847,9 +888,7 @@ void processMacLine(char *line) {
   while (n > 0 && (line[n - 1] == ' ' || line[n - 1] == '\t')) line[--n] = '\0';
 
   if (n == 0 || strcmp(line, "q") == 0) {
-    Con.println(F("\r\n[mac] cancelled, nothing changed."));
-    Con.println(F("[mac] live output resumed."));
-    g_entry = ENTRY_NONE;
+    leaveMenu();
     return;
   }
 
@@ -938,10 +977,10 @@ void printThresholdMenu() {
   Con.println(F("  type one of:"));
   Con.println(F("    here        use where the beacon is RIGHT NOW as the open point"));
   Con.println(F("    1m          open within 1 m, close beyond ~2.5x that"));
-  Con.println(F("    1m,3m       open within 1 m, close beyond 3 m"));
-  Con.println(F("    -59,-69     set directly in dBm (open,close)"));
+  Con.println(F("    1m 3m       open within 1 m, close beyond 3 m"));
+  Con.println(F("    -59 -69     set directly in dBm: <open at> <close at>"));
   Con.println(F("    clear       forget saved values"));
-  Con.println(F("    q           cancel"));
+  Con.println(F("    q           leave the menu (so does Enter)"));
   Con.println(F("  (live output is paused while this menu is open)"));
   Con.print(F("> "));
 }
@@ -960,8 +999,7 @@ void applyThresholds(int enterDbm, int exitDbm) {
                 enterDbm, fmt1(distanceForRssi(enterDbm)).c_str(),
                 exitDbm, fmt1(distanceForRssi(exitDbm)).c_str());
   Con.println(F("[thr] active immediately; no restart needed."));
-  Con.println(F("[thr] live output resumed."));
-  g_entry = ENTRY_NONE;
+  stayInMenu();
 }
 
 void processThresholdLine(char *line) {
@@ -970,9 +1008,7 @@ void processThresholdLine(char *line) {
   while (n > 0 && (line[n - 1] == ' ' || line[n - 1] == '\t')) line[--n] = '\0';
 
   if (n == 0 || strcmp(line, "q") == 0) {
-    Con.println(F("\r\n[thr] cancelled, nothing changed."));
-    Con.println(F("[thr] live output resumed."));
-    g_entry = ENTRY_NONE;
+    leaveMenu();
     return;
   }
 
@@ -981,7 +1017,7 @@ void processThresholdLine(char *line) {
     g_tracker.setThresholds(RSSI_ENTER_DBM, RSSI_EXIT_DBM);
     g_thresholdsStored = false;
     Con.println(F("\r\n[thr] reverted to the compiled-in defaults."));
-    g_entry = ENTRY_NONE;
+    stayInMenu();
     return;
   }
 
@@ -1005,10 +1041,10 @@ void processThresholdLine(char *line) {
   // "1m" or "1m,3m"
   if (strchr(line, 'm') != nullptr) {
     float openM = atof(line);
-    const char *comma = strchr(line, ',');
-    float closeM = comma ? atof(comma + 1) : (openM * 2.5f);
+    const char *second = nextField(line);
+    float closeM = second ? atof(second) : (openM * 2.5f);
     if (openM <= 0.0f || closeM <= openM) {
-      Con.println(F("\r\n[thr] need 0 < open < close, e.g. 1m,3m"));
+      Con.println(F("\r\n[thr] need 0 < open < close, e.g. 1m 3m"));
       printThresholdMenu();
       return;
     }
@@ -1018,14 +1054,14 @@ void processThresholdLine(char *line) {
     return;
   }
 
-  // "-59,-69"
-  const char *comma = strchr(line, ',');
-  if (comma == nullptr) {
-    Con.println(F("\r\n[thr] give two values, e.g. -59,-69 or 1m,3m"));
+  // "-59 -69"
+  const char *second = nextField(line);
+  if (second == nullptr) {
+    Con.println(F("\r\n[thr] give two values, e.g. -59 -69 or 1m 3m"));
     printThresholdMenu();
     return;
   }
-  applyThresholds(atoi(line), atoi(comma + 1));
+  applyThresholds(atoi(line), atoi(second));
 }
 
 // Console numbers must be parsed defensively: atol("-1") cast to uint32_t is
@@ -1091,7 +1127,7 @@ bool applyTravelMs(const char *arg, String &msg) {
   msg = String("travel: open ") + openMs + " ms, close " + closeMs + " ms";
   const uint32_t longest = openMs > closeMs ? openMs : closeMs;
   if (g_door.minIntervalMs() < longest) {
-    msg += "; WARNING min interval (";
+    msg += "; WARNING lockout (";
     msg += g_door.minIntervalMs();
     msg += " ms) is shorter, so a reversal can land mid-travel";
   }
@@ -1387,12 +1423,12 @@ bool applyVibrationSpec(const char *args, String &msg) {
 
 void printTimingMenu() {
   Con.println();
-  Con.println(F("---- dwell / timing ----"));
+  Con.println(F("---- timing ----"));
   Con.printf("  open after   : %5lu ms near\r\n",
                 static_cast<unsigned long>(g_tracker.enterConfirmMs()));
   Con.printf("  close after  : %5lu ms far\r\n",
                 static_cast<unsigned long>(g_tracker.exitConfirmMs()));
-  Con.printf("  min interval : %5lu ms between actuations (CLOSING only)\r\n",
+  Con.printf("  lockout      : %5lu ms between actuations (CLOSING only)\r\n",
                 static_cast<unsigned long>(g_door.minIntervalMs()));
   Con.printf("  interlock gap: %5lu ms before any relay fires\r\n",
                 static_cast<unsigned long>(g_door.directionGapMs()));
@@ -1438,7 +1474,7 @@ void printTimingMenu() {
   Con.println(F("  A close dwell at or below that WILL close on a routine"));
   Con.println(F("  radio dropout, with the beacon still present."));
   Con.println(F("  type one of:"));
-  Con.println(F("    1000,3000,2000   open ms, close ms, min interval ms"));
+  Con.println(F("    1000 3000 2000   <open after> <close after> <lockout>, all ms"));
   Con.println(F("    fast             1000 / 3000 / 2000  (responsive)"));
   Con.println(F("    safe             1500 / 15000 / 5000 (the default)"));
   Con.println(F("    gap 250          relay interlock dead time, ms (min 100)"));
@@ -1479,22 +1515,22 @@ void printTimingMenu() {
   Con.println(F("      the door stops guessing where it is. Without them it only"));
   Con.println(F("      knows what it COMMANDED, which is why the chime is a timer"));
   Con.println(F("    clear            forget saved values"));
-  Con.println(F("    q                cancel"));
+  Con.println(F("    q                leave the menu (so does Enter)"));
   Con.println(F("  (live output is paused while this menu is open)"));
   Con.print(F("> "));
 }
 
 void applyTiming(uint32_t enterMs, uint32_t exitMs, uint32_t lockoutMs) {
   if (enterMs == 0 || exitMs == 0 || lockoutMs == 0) {
-    Con.println(F("\r\n[dwell] all three must be greater than zero."));
+    Con.println(F("\r\n[timing] all three must be greater than zero."));
     printTimingMenu();
     return;
   }
   if (lockoutMs >= exitMs) {
-    Con.printf("\r\n[dwell] rejected: min interval (%lu) must be BELOW the close "
+    Con.printf("\r\n[timing] rejected: lockout (%lu) must be BELOW the close "
                   "dwell (%lu),\r\n",
                   static_cast<unsigned long>(lockoutMs), static_cast<unsigned long>(exitMs));
-    Con.println(F("[dwell] otherwise the actuation lockout delays closing."));
+    Con.println(F("[timing] otherwise the actuation lockout delays closing."));
     printTimingMenu();
     return;
   }
@@ -1504,21 +1540,21 @@ void applyTiming(uint32_t enterMs, uint32_t exitMs, uint32_t lockoutMs) {
   BleScanner::storeTiming(enterMs, exitMs, lockoutMs);
   g_timingStored = true;
 
-  Con.printf("\r\n[dwell] saved: open after %lu ms, close after %lu ms, "
-                "min interval %lu ms\r\n",
+  Con.printf("\r\n[timing] saved: open after %lu ms, close after %lu ms, "
+                "lockout %lu ms\r\n",
                 static_cast<unsigned long>(enterMs), static_cast<unsigned long>(exitMs),
                 static_cast<unsigned long>(lockoutMs));
 
   const uint32_t gap = g_tracker.maxGapMs();
   if (gap && exitMs <= gap) {
-    Con.printf("[dwell] !! WARNING: close dwell (%lu ms) is at or below the worst\r\n",
+    Con.printf("[timing] !! WARNING: close dwell (%lu ms) is at or below the worst\r\n",
                   static_cast<unsigned long>(exitMs));
-    Con.printf("[dwell]    measured gap (%lu ms). A routine radio dropout will now\r\n",
+    Con.printf("[timing]    measured gap (%lu ms). A routine radio dropout will now\r\n",
                   static_cast<unsigned long>(gap));
-    Con.println(F("[dwell]    close the door with the beacon still present."));
+    Con.println(F("[timing]    close the door with the beacon still present."));
   }
-  Con.println(F("[dwell] active immediately; no restart needed."));
-  g_entry = ENTRY_NONE;
+  Con.println(F("[timing] active immediately; no restart needed."));
+  stayInMenu();
 }
 
 void processTimingLine(char *line) {
@@ -1527,8 +1563,7 @@ void processTimingLine(char *line) {
   while (n > 0 && (line[n - 1] == ' ' || line[n - 1] == '\t')) line[--n] = '\0';
 
   if (n == 0 || strcmp(line, "q") == 0) {
-    Con.println(F("\r\n[dwell] cancelled, nothing changed."));
-    g_entry = ENTRY_NONE;
+    leaveMenu();
     return;
   }
   if (strcmp(line, "clear") == 0) {
@@ -1544,9 +1579,9 @@ void processTimingLine(char *line) {
     Actuator::setRetryPolicy(CLOSE_RETRY_DELAY_MS, CLOSE_RETRY_LIMIT);
     BleScanner::storeActuation(WAKE_IDLE_MS, CLOSE_RETRY_DELAY_MS, CLOSE_RETRY_LIMIT);
     g_timingStored = false;
-    Con.println(F("\r\n[dwell] reverted to the compiled-in defaults."));
-    Con.println(F("[dwell] the buzzer pin is kept — that is wiring, not tuning."));
-    g_entry = ENTRY_NONE;
+    Con.println(F("\r\n[timing] reverted to the compiled-in defaults."));
+    Con.println(F("[timing] the buzzer pin is kept — that is wiring, not tuning."));
+    stayInMenu();
     return;
   }
   if (strncmp(line, "gap ", 4) == 0) {
@@ -1554,10 +1589,10 @@ void processTimingLine(char *line) {
     if (!parseBoundedMs(line + 4, DoorController::kMinDirectionGapMs,
                         DoorController::kMaxDirectionGapMs, ms) ||
         !g_door.setDirectionGapMs(ms)) {
-      Con.printf("\r\n[dwell] rejected: interlock gap must be %lu-%lu ms.\r\n",
+      Con.printf("\r\n[timing] rejected: interlock gap must be %lu-%lu ms.\r\n",
                     static_cast<unsigned long>(DoorController::kMinDirectionGapMs),
                     static_cast<unsigned long>(DoorController::kMaxDirectionGapMs));
-      Con.println(F("[dwell] both relays energised at once shorts the motor."));
+      Con.println(F("[timing] both relays energised at once shorts the motor."));
       printTimingMenu();
       return;
     }
@@ -1565,30 +1600,30 @@ void processTimingLine(char *line) {
                             g_door.minIntervalMs());
     BleScanner::storeDirectionGap(ms);
     g_timingStored = true;
-    Con.printf("\r\n[dwell] interlock gap now %lu ms (saved on device).\r\n",
+    Con.printf("\r\n[timing] interlock gap now %lu ms (saved on device).\r\n",
                   static_cast<unsigned long>(ms));
-    g_entry = ENTRY_NONE;
+    stayInMenu();
     return;
   }
   if (strcmp(line, "beep") == 0) {
     if (!Chime::enabled()) {
-      Con.println(F("\r\n[dwell] no buzzer configured. 'buzzer <pin>' first."));
+      Con.println(F("\r\n[timing] no buzzer configured. 'buzzer <pin>' first."));
       printTimingMenu();
       return;
     }
     Chime::play(CHIME_TEST);
-    Con.printf("\r\n[dwell] three beeps on GPIO %d. Silence means the wrong pin,\r\n",
+    Con.printf("\r\n[timing] three beeps on GPIO %d. Silence means the wrong pin,\r\n",
                   Chime::pin());
-    Con.println(F("[dwell] or the wrong kind: try 'buzzer <pin> passive', then this again."));
-    g_entry = ENTRY_NONE;
+    Con.println(F("[timing] or the wrong kind: try 'buzzer <pin> passive', then this again."));
+    stayInMenu();
     return;
   }
   if (strcmp(line, "led") == 0) {
     startLedTest(millis());
-    Con.printf("\r\n[dwell] three flashes on GPIO %d. Nothing at all means the\r\n",
+    Con.printf("\r\n[timing] three flashes on GPIO %d. Nothing at all means the\r\n",
                   PIN_STATUS_LED);
-    Con.println(F("[dwell] wrong pin; lit solid and then dark means it is reversed."));
-    g_entry = ENTRY_NONE;
+    Con.println(F("[timing] wrong pin; lit solid and then dark means it is reversed."));
+    stayInMenu();
     return;
   }
   // MUTE, which used to be reachable only from the dashboard.
@@ -1609,26 +1644,26 @@ void processTimingLine(char *line) {
     Chime::setMuted(want);
     BleScanner::storeMute(want);
     if (want) {
-      Con.println(F("\r\n[dwell] MUTED — the ticking, the arrival chime and the"));
-      Con.println(F("[dwell] acknowledgements are silent. STALLS, a door that never"));
-      Con.println(F("[dwell] moved, exhausted close retries, uncommanded travel and"));
-      Con.println(F("[dwell] sensor faults still sound: a door that cannot shut an"));
-      Con.println(F("[dwell] animal in is not something to silence for quiet."));
+      Con.println(F("\r\n[timing] MUTED — the ticking, the arrival chime and the"));
+      Con.println(F("[timing] acknowledgements are silent. STALLS, a door that never"));
+      Con.println(F("[timing] moved, exhausted close retries, uncommanded travel and"));
+      Con.println(F("[timing] sensor faults still sound: a door that cannot shut an"));
+      Con.println(F("[timing] animal in is not something to silence for quiet."));
     } else {
-      Con.println(F("\r\n[dwell] unmuted — the buzzer is back."));
+      Con.println(F("\r\n[timing] unmuted — the buzzer is back."));
     }
-    g_entry = ENTRY_NONE;
+    stayInMenu();
     return;
   }
   if (strncmp(line, "travel", 6) == 0 && (line[6] == ' ' || line[6] == '\0')) {
     String msg;
     if (!applyTravelMs(line[6] ? line + 7 : nullptr, msg)) {
-      Con.printf("\r\n[dwell] %s\r\n", msg.c_str());
+      Con.printf("\r\n[timing] %s\r\n", msg.c_str());
       printTimingMenu();
       return;
     }
-    Con.printf("\r\n[dwell] %s (saved on device).\r\n", msg.c_str());
-    g_entry = ENTRY_NONE;
+    Con.printf("\r\n[timing] %s (saved on device).\r\n", msg.c_str());
+    stayInMenu();
     return;
   }
   // `wake` and `retry` were in this menu's help long before this menu handled
@@ -1643,87 +1678,87 @@ void processTimingLine(char *line) {
     const char *rest = line[len] ? line + len + 1 : nullptr;
     const bool ok = isWake ? applyWakeSpec(rest, msg) : applyRetrySpec(rest, msg);
     if (!ok) {
-      Con.printf("\r\n[dwell] %s\r\n", msg.c_str());
+      Con.printf("\r\n[timing] %s\r\n", msg.c_str());
       printTimingMenu();
       return;
     }
-    Con.printf("\r\n[dwell] %s (saved on device).\r\n", msg.c_str());
-    g_entry = ENTRY_NONE;
+    Con.printf("\r\n[timing] %s (saved on device).\r\n", msg.c_str());
+    stayInMenu();
     return;
   }
   if (strcmp(line, "calibrate") == 0) {
     // Calibration drives the door, so it stays on the top-level `C` key and
     // behind the same ALLOW_MANUAL_SERIAL_CONTROL gate as `o` and `x`.
-    Con.println(F("\r\n[dwell] calibration is the top-level 'C' key "
+    Con.println(F("\r\n[timing] calibration is the top-level 'C' key "
                   "(after 'M'). Nothing changed."));
-    g_entry = ENTRY_NONE;
+    stayInMenu();
     return;
   }
   if (strncmp(line, "upload", 6) == 0 && (line[6] == ' ' || line[6] == '\0')) {
     String msg;
     if (!applyUploadTiming(line[6] ? line + 7 : nullptr, msg)) {
-      Con.printf("\r\n[dwell] %s\r\n", msg.c_str());
+      Con.printf("\r\n[timing] %s\r\n", msg.c_str());
       printTimingMenu();
       return;
     }
-    Con.printf("\r\n[dwell] %s (saved on device).\r\n", msg.c_str());
-    g_entry = ENTRY_NONE;
+    Con.printf("\r\n[timing] %s (saved on device).\r\n", msg.c_str());
+    stayInMenu();
     return;
   }
   if (strncmp(line, "sensors", 7) == 0 && (line[7] == ' ' || line[7] == '\0')) {
     String msg;
     if (!applySensorSpec(line[7] ? line + 8 : nullptr, msg)) {
-      Con.printf("\r\n[dwell] %s\r\n", msg.c_str());
+      Con.printf("\r\n[timing] %s\r\n", msg.c_str());
       printTimingMenu();
       return;
     }
-    Con.printf("\r\n[dwell] %s (saved on device).\r\n", msg.c_str());
+    Con.printf("\r\n[timing] %s (saved on device).\r\n", msg.c_str());
     if (Position::enabled()) {
-      Con.printf("[dwell] reading right now: %s\r\n",
+      Con.printf("[timing] reading right now: %s\r\n",
                     DoorController::stateName(Position::state()));
-      Con.println(F("[dwell] move the door by hand and press 's' to watch it change."));
+      Con.println(F("[timing] move the door by hand and press 's' to watch it change."));
     }
-    g_entry = ENTRY_NONE;
+    stayInMenu();
     return;
   }
   if (strncmp(line, "vibration", 9) == 0 && (line[9] == ' ' || line[9] == '\0')) {
     String msg;
     if (!applyVibrationSpec(line[9] ? line + 10 : nullptr, msg)) {
-      Con.printf("\r\n[dwell] %s\r\n", msg.c_str());
+      Con.printf("\r\n[timing] %s\r\n", msg.c_str());
       printTimingMenu();
       return;
     }
-    Con.printf("\r\n[dwell] %s.\r\n", msg.c_str());
-    Con.println(F("[dwell] tap the sensor, then press 's' — the edge count must climb."));
-    g_entry = ENTRY_NONE;
+    Con.printf("\r\n[timing] %s.\r\n", msg.c_str());
+    Con.println(F("[timing] tap the sensor, then press 's' — the edge count must climb."));
+    stayInMenu();
     return;
   }
   if (strncmp(line, "buzzer", 6) == 0 && (line[6] == ' ' || line[6] == '\0')) {
     String msg;
     if (!applyBuzzerSpec(line[6] ? line + 7 : nullptr, msg)) {
-      Con.printf("\r\n[dwell] %s\r\n", msg.c_str());
+      Con.printf("\r\n[timing] %s\r\n", msg.c_str());
       printTimingMenu();
       return;
     }
-    Con.printf("\r\n[dwell] %s (saved on device).\r\n", msg.c_str());
+    Con.printf("\r\n[timing] %s (saved on device).\r\n", msg.c_str());
     if (Chime::enabled()) {
       Chime::play(CHIME_TEST);
-      Con.println(F("[dwell] beeping now — if you hear nothing, it is the wrong pin."));
+      Con.println(F("[timing] beeping now — if you hear nothing, it is the wrong pin."));
     }
-    g_entry = ENTRY_NONE;
+    stayInMenu();
     return;
   }
   if (strncmp(line, "presses ", 8) == 0) {
     int n = 0; unsigned long g = 0;
     if (sscanf(line + 8, "%d %lu", &n, &g) < 1) {
-      Con.println(F("\r\n[dwell] give: presses <count> [gap ms], e.g. presses 2 1000"));
+      Con.println(F("\r\n[timing] give: presses <count> [gap ms], e.g. presses 2 1000"));
       printTimingMenu();
       return;
     }
     if (g == 0) g = g_door.pulseGapMs();
     if (n < 1 || n > DoorController::kMaxPulseCount ||
         !g_door.setPulseTrain(static_cast<uint8_t>(n), g)) {
-      Con.printf("\r\n[dwell] rejected: count 1-%u, gap %lu-%lu ms.\r\n",
+      Con.printf("\r\n[timing] rejected: count 1-%u, gap %lu-%lu ms.\r\n",
                     DoorController::kMaxPulseCount,
                     static_cast<unsigned long>(DoorController::kMinPulseGapMs),
                     static_cast<unsigned long>(DoorController::kMaxPulseGapMs));
@@ -1732,13 +1767,13 @@ void processTimingLine(char *line) {
     }
     BleScanner::storePulseTrain(g_door.pulseCount(), g_door.pulseGapMs());
     g_timingStored = true;
-    Con.printf("\r\n[dwell] %u press(es) per actuation, %lu ms apart (saved).\r\n",
+    Con.printf("\r\n[timing] %u press(es) per actuation, %lu ms apart (saved).\r\n",
                   g_door.pulseCount(), static_cast<unsigned long>(g_door.pulseGapMs()));
     if (g_door.pulseCount() > 1) {
-      Con.println(F("[dwell] blind retry: the door cannot tell whether the first"));
-      Con.println(F("[dwell] press worked. Watch a dozen cycles before trusting it."));
+      Con.println(F("[timing] blind retry: the door cannot tell whether the first"));
+      Con.println(F("[timing] press worked. Watch a dozen cycles before trusting it."));
     }
-    g_entry = ENTRY_NONE;
+    stayInMenu();
     return;
   }
   if (strncmp(line, "pulse ", 6) == 0) {
@@ -1746,7 +1781,7 @@ void processTimingLine(char *line) {
     if (!parseBoundedMs(line + 6, DoorController::kMinPulseMs, DoorController::kMaxPulseMs,
                         ms) ||
         !g_door.setPulseMs(ms)) {
-      Con.printf("\r\n[dwell] rejected: relay pulse must be %lu-%lu ms.\r\n",
+      Con.printf("\r\n[timing] rejected: relay pulse must be %lu-%lu ms.\r\n",
                     static_cast<unsigned long>(DoorController::kMinPulseMs),
                     static_cast<unsigned long>(DoorController::kMaxPulseMs));
       printTimingMenu();
@@ -1754,15 +1789,15 @@ void processTimingLine(char *line) {
     }
     BleScanner::storePulseMs(ms);
     g_timingStored = true;
-    Con.printf("\r\n[dwell] relay pulse now %lu ms (saved on device).\r\n",
+    Con.printf("\r\n[timing] relay pulse now %lu ms (saved on device).\r\n",
                   static_cast<unsigned long>(ms));
-    Con.println(F("[dwell] test it with 'o' and 'x' before trusting it to the door."));
+    Con.println(F("[timing] test it with 'o' and 'x' before trusting it to the door."));
     if (ms >= 2000) {
-      Con.printf("[dwell] note: the control task is blocked for the whole %lu ms — no\r\n",
+      Con.printf("[timing] note: the control task is blocked for the whole %lu ms — no\r\n",
                     static_cast<unsigned long>(ms));
-      Con.println(F("[dwell] samples drained and no reversing mid-travel. See WIRING.md."));
+      Con.println(F("[timing] samples drained and no reversing mid-travel. See WIRING.md."));
     }
-    g_entry = ENTRY_NONE;
+    stayInMenu();
     return;
   }
   if (strcmp(line, "fast") == 0) {
@@ -1774,15 +1809,10 @@ void processTimingLine(char *line) {
     return;
   }
 
-  const char *c1 = strchr(line, ',');
-  if (c1 == nullptr) {
-    Con.println(F("\r\n[dwell] give three values, e.g. 1000,3000,2000"));
-    printTimingMenu();
-    return;
-  }
-  const char *c2 = strchr(c1 + 1, ',');
+  const char *c1 = nextField(line);
+  const char *c2 = c1 ? nextField(c1) : nullptr;
   if (c2 == nullptr) {
-    Con.println(F("\r\n[dwell] give three values, e.g. 1000,3000,2000"));
+    Con.println(F("\r\n[timing] give three values, e.g. 1000 3000 2000"));
     printTimingMenu();
     return;
   }
@@ -1791,9 +1821,9 @@ void processTimingLine(char *line) {
   constexpr uint32_t kMaxDwellMs = 3600000;
   uint32_t en = 0, ex = 0, lk = 0;
   if (!parseBoundedMs(line, 1, kMaxDwellMs, en) ||
-      !parseBoundedMs(c1 + 1, 1, kMaxDwellMs, ex) ||
-      !parseBoundedMs(c2 + 1, 1, kMaxDwellMs, lk)) {
-    Con.printf("\r\n[dwell] rejected: each value must be 1-%lu ms.\r\n",
+      !parseBoundedMs(c1, 1, kMaxDwellMs, ex) ||
+      !parseBoundedMs(c2, 1, kMaxDwellMs, lk)) {
+    Con.printf("\r\n[timing] rejected: each value must be 1-%lu ms.\r\n",
                   static_cast<unsigned long>(kMaxDwellMs));
     printTimingMenu();
     return;
@@ -1825,11 +1855,11 @@ void printFilterMenu() {
   Con.println(F("    fast        window 3, alpha 0.7  (twitchy close; rarely needed now)"));
   Con.println(F("    default     window 7, alpha 0.35 (the shipped shape)"));
   Con.println(F("    smooth      window 11, alpha 0.2 (noisy RF)"));
-  Con.println(F("    3,0.7       window,alpha directly (window odd, 1..15)"));
-  Con.println(F("    open 1,0.9  set the OPEN pair (window odd, 1..15)"));
+  Con.println(F("    3 0.7       <window> <alpha> directly (window odd, 1..15)"));
+  Con.println(F("    open 1 0.9  set the OPEN pair (window odd, 1..15)"));
   Con.println(F("    open same   make OPEN match CLOSE (old single-filter behaviour)"));
   Con.println(F("    clear       forget saved values (both pairs)"));
-  Con.println(F("    q           cancel"));
+  Con.println(F("    q           leave the menu (so does Enter)"));
   Con.println(F("  (live output is paused while this menu is open)"));
   Con.print(F("> "));
 }
@@ -1870,7 +1900,7 @@ void applyFilter(int win, float alpha) {
                   g_tracker.fastWindowSize(), String(g_tracker.fastAlpha(), 2).c_str());
   }
   Con.println(F("[filt] filter reset; it will re-acquire in a second or two."));
-  g_entry = ENTRY_NONE;
+  stayInMenu();
 }
 
 void applyFastFilter(int win, float alpha) {
@@ -1894,7 +1924,7 @@ void applyFastFilter(int win, float alpha) {
   Con.printf("\r\n[filt] saved: OPEN window %u, alpha %s\r\n", g_tracker.fastWindowSize(),
                 String(g_tracker.fastAlpha(), 2).c_str());
   Con.println(F("[filt] the close path is unchanged; only open latency moved."));
-  g_entry = ENTRY_NONE;
+  stayInMenu();
 }
 
 void processFilterLine(char *line) {
@@ -1903,8 +1933,7 @@ void processFilterLine(char *line) {
   while (n > 0 && (line[n - 1] == ' ' || line[n - 1] == '\t')) line[--n] = '\0';
 
   if (n == 0 || strcmp(line, "q") == 0) {
-    Con.println(F("\r\n[filt] cancelled, nothing changed."));
-    g_entry = ENTRY_NONE;
+    leaveMenu();
     return;
   }
   if (strcmp(line, "clear") == 0) {
@@ -1915,7 +1944,7 @@ void processFilterLine(char *line) {
     g_filterStored = false;
     g_fastFilterStored = false;
     Con.println(F("\r\n[filt] reverted to the compiled-in defaults (both pairs)."));
-    g_entry = ENTRY_NONE;
+    stayInMenu();
     return;
   }
   if (strncmp(line, "open", 4) == 0 && (line[4] == ' ' || line[4] == '\0')) {
@@ -1927,36 +1956,37 @@ void processFilterLine(char *line) {
       applyFastFilter(g_tracker.windowSize(), g_tracker.alpha());
       return;
     }
-    const char *c = strchr(arg, ',');
+    const char *c = nextField(arg);
     if (c == nullptr) {
-      Con.println(F("\r\n[filt] give: open window,alpha e.g. open 1,0.9"));
+      Con.println(F("\r\n[filt] give: open <window> <alpha>, e.g. open 1 0.9"));
       printFilterMenu();
       return;
     }
-    applyFastFilter(atoi(arg), atof(c + 1));
+    applyFastFilter(atoi(arg), atof(c));
     return;
   }
   if (strcmp(line, "fast") == 0) { applyFilter(3, 0.7f); return; }
   if (strcmp(line, "default") == 0) { applyFilter(RSSI_MEDIAN_WINDOW, RSSI_EWMA_ALPHA); return; }
   if (strcmp(line, "smooth") == 0) { applyFilter(11, 0.2f); return; }
 
-  const char *comma = strchr(line, ',');
-  if (comma == nullptr) {
-    Con.println(F("\r\n[filt] give window,alpha e.g. 3,0.7"));
+  const char *second = nextField(line);
+  if (second == nullptr) {
+    Con.println(F("\r\n[filt] give <window> <alpha>, e.g. 3 0.7"));
     printFilterMenu();
     return;
   }
-  applyFilter(atoi(line), static_cast<float>(atof(comma + 1)));
+  applyFilter(atoi(line), static_cast<float>(atof(second)));
 }
 
 void handleMacEntryChar(int c) {
+  const bool crlfTail = (c == '\n' && g_lastWasCR);
+  g_lastWasCR = (c == '\r');
+  if (crlfTail) return;
   if (c == '\r' || c == '\n') {
     if (g_macLineLen == 0) {
-      // A bare Enter (or the \n of a \r\n pair) cancels rather than submits.
-      // Every submenu shares this handler, so the message names none of them:
-      // it used to say "[mac]" from inside the timing and schedule menus.
-      Con.println(F("\r\n[menu] cancelled, nothing changed."));
-      g_entry = ENTRY_NONE;
+      // A bare Enter leaves the menu. Whatever was applied before it stays
+      // applied, so this says "left", not "cancelled".
+      leaveMenu();
       return;
     }
     g_macLine[g_macLineLen] = '\0';
@@ -1968,14 +1998,15 @@ void handleMacEntryChar(int c) {
     } else if (g_entry == ENTRY_FILTER) {
       processFilterLine(g_macLine);
     } else if (g_entry == ENTRY_SCHEDULE) {
-      String msg;
-      applyScheduleLine(g_macLine, msg);
-      Con.printf("[sched] %s\r\n", msg.c_str());
       if (strcasecmp(g_macLine, "q") == 0) {
-        g_entry = ENTRY_NONE;
-        Con.println(F("[sched] done."));
+        leaveMenu();
       } else {
-        printScheduleMenu();
+        String msg;
+        applyScheduleLine(g_macLine, msg);
+        Con.printf("\r\n[sched] %s\r\n", msg.c_str());
+        // The list, not the whole menu: what changed is the windows.
+        Schedule::describe(Con, EventLog::haveEpoch(), EventLog::epochNow());
+        stayInMenu();
       }
     } else {
       processMacLine(g_macLine);
@@ -3475,10 +3506,12 @@ void printScheduleMenu() {
   Con.println(F("      number only works highest first. Deleting by times does not"));
   Con.println(F("    clear                         remove all"));
   Con.println(F("    tz -420                       minutes east of UTC"));
-  Con.println(F("    q                             done"));
+  Con.println(F("    q                             leave the menu (so does Enter)"));
   Con.println(F("  A window stops the BEACON opening the door. It never stops the"));
   Con.println(F("  door closing, and it cannot let an animal back in — decide with"));
   Con.println(F("  that in mind."));
+  Con.println(F("  (live output is paused while this menu is open)"));
+  Con.print(F("> "));
 }
 
 bool applyScheduleLine(const char *line, String &result) {
@@ -3900,9 +3933,9 @@ bool applyRemoteCommand(const char *line, String &result) {
   }
   if (strcmp(verb, "thresholds") == 0) {
     const char *a = arg(), *b = arg();
-    if (!a || !b) { result = "thresholds needs <enter> <exit>"; return false; }
+    if (!a || !b) { result = "thresholds needs <open at dBm> <close at dBm>"; return false; }
     if (!g_tracker.setThresholds(atoi(a), atoi(b))) {
-      result = "thresholds rejected: enter must be above exit";
+      result = "thresholds rejected: open-at must be above close-at";
       return false;
     }
     BleScanner::storeThresholds(g_tracker.enterDbm(), g_tracker.exitDbm());

@@ -190,8 +190,9 @@ thread checks every 15 seconds and queues what is due through the same
 - **At most a week ahead and at least a minute**, and at most 20 waiting.
 - **"At 7"** means the next time the clock reads 7:00: later today, otherwise
   tomorrow. `PETDOOR_TZ` (an IANA name such as `America/Los_Angeles`) sets
-  the clock. Without it the server's own zone is used, which in a container is
-  UTC unless `TZ` is set.
+  the clock. It is the same zone the server uses for every time it shows,
+  in mail and on `/table` alike. Without it the server's own zone is used,
+  which in a container is UTC unless `TZ` is set.
 - **"In the morning" is refused, not guessed.** Alexa sends vague times as
   `MO`, `AF`, `EV` and `NI`. A guessed time is when the door opens, so the
   person is asked for a real time instead.
@@ -314,6 +315,12 @@ PETDOOR_ALEXA_EVENTS_CLIENT_SECRET=
    `tools/alexa-lambda/lambda_function.py`. Set the environment variable
    `PETDOOR_URL` to `https://<your host>` and the timeout to 8 seconds. Add
    the trigger **Alexa Smart Home** with the skill ID.
+
+   The relay writes one line per request to the function's CloudWatch log:
+   `petdoor-relay Alexa.ModeController.SetMode -> ok 200 (412 ms)`, or
+   `-> FAILED: <why>` when it could not reach the server. That line is where
+   "Pet Door cannot reach its server" is explained. It never contains the
+   token or the request.
 3. In the skill, set the default endpoint to the Lambda's ARN.
 4. Under **Account Linking**:
    - Authorization URI: `https://<host>/oauth/authorize`

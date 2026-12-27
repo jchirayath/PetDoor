@@ -257,6 +257,25 @@ automatic control.
 does not list them, that is why. They bypass the proximity logic, the actuation
 lockout **and** the boot grace window — bench tools, not deployment features.
 
+### How every submenu behaves
+
+`m`, `t`, `w`, `f` and the schedule editor all work the same way:
+
+- **Send the key on its own, with no Enter.** The Enter would be an empty line,
+  and an empty line leaves the menu again.
+- **Fields are separated by spaces**: `-59 -69`, `1000 3000 2000`, `3 0.7`.
+  Commas are still accepted, since older versions required them. A comma is
+  only *needed* inside a single field that is a list: the MAC list, or the days
+  in `add 22:00-06:00 Sat,Sun`.
+- **A command is applied and the menu stays open**, so you can set several
+  things in one visit. It says `[menu] still in the … menu` after each one.
+- **`q` or an empty line leaves**, and the console says `[menu] left the …
+  menu`. Live output resumes after that.
+
+Older versions dropped back to the top level after a successful command,
+except in the schedule editor. That made the next line you typed a string of
+single-key commands, and `o` and `x` move the door.
+
 ---
 
 ## The boot banner
@@ -589,17 +608,17 @@ for checking your endpoint works without waiting.
 > **Forcing a flush deliberately starves BLE for a few seconds.** That is fine
 > at a keyboard; it is why automatic uploads wait for an idle window instead.
 
-## `w` — dwell and timing
+## `w` — timing
 
 How quickly the door reacts. Opening and closing are tuned independently, and
 should be: opening late is an annoyance, closing early is a door shut on an
 animal.
 
 ```
----- dwell / timing ----
+---- timing ----
   open after   :   500 ms near
   close after  : 15000 ms far
-  min interval :  2000 ms between actuations (CLOSING only)
+  lockout      :  2000 ms between actuations (CLOSING only)
   interlock gap:   250 ms before any relay fires
   relay pulse  :   200 ms held closed (the "button press")
 
@@ -612,7 +631,7 @@ animal.
 |---|---|
 | `fast` | 1000 / 3000 / 2000 — responsive |
 | `safe` | 1500 / 15000 / 5000 — the shipped default |
-| `500,15000,2000` | open ms, close ms, lockout ms |
+| `500 15000 2000` | open after, close after, lockout, all ms |
 | `gap 250` | relay interlock dead time (minimum 100 ms) |
 | `pulse 200` | how long the relay stays closed, 50–10000 ms |
 | `presses 2 1000` | press n times per actuation, ms apart (n 1–3) |
@@ -657,8 +676,8 @@ The presets act on the **close** pair:
 | `fast` | window 3, alpha 0.7 — twitchy close; rarely needed now |
 | `default` | window 7, alpha 0.35 — the shipped shape |
 | `smooth` | window 11, alpha 0.2 — noisy RF |
-| `3,0.7` | window,alpha directly (window odd, 1–15) |
-| `open 1,0.9` | set the **open** pair directly |
+| `3 0.7` | window and alpha directly (window odd, 1–15) |
+| `open 1 0.9` | set the **open** pair directly |
 | `open same` | make the open pair match the close pair (old single-filter behaviour) |
 | `clear` | forget both saved pairs |
 
@@ -1125,8 +1144,8 @@ The other forms:
 |---|---|
 | `here` | Use the current reading as the open point |
 | `1m` | Open within 1 m, close beyond ~2.5 m |
-| `1m,3m` | Open within 1 m, close beyond 3 m |
-| `-59,-69` | Set directly in dBm |
+| `1m 3m` | Open within 1 m, close beyond 3 m |
+| `-59 -69` | Set directly in dBm: open at, close at |
 | `clear` | Revert to the compiled-in defaults |
 
 The metre forms convert through the path-loss model, so they are **only as

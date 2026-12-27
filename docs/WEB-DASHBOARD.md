@@ -305,7 +305,17 @@ to**, and having the change log beside the behaviour turns "what happened on the
 server stores UTC; only the display is local. Every chart here answers a
 question about a human day, and a UTC day is the wrong day for anyone who does
 not live on one — at UTC-7 an evening outing at 18:38 would otherwise report as
-"01:38" and land on the following row.
+"01:38" and land on the following row. The zone is named in the facts strip
+("Times in").
+
+**Everything else the server writes uses one zone: `PETDOOR_TZ`.** That covers
+`/table`, every email, the `--commands` and `--doors` listings, and voice
+timers read back. Set it to an IANA name such as `America/Los_Angeles`. If it
+is unset, the server's own zone is used, which on a cloud VM is usually UTC.
+Every one of those times carries its zone, so a mail reading 06:38 PST and a
+dashboard reading 07:38 in Denver describe the same event. Before this they
+were a mixture of UTC, the server's zone and `PETDOOR_TZ`, with no zone
+shown on some of them.
 
 The dashboard shows daily rhythm, how long your pet stays out, trips per day,
 time of day, and a beacon-signal trend that warns of a flat battery before it
@@ -349,8 +359,9 @@ button that opens the door; turning this on should be a decision somebody took.
 
 | Button | Sends | Notes |
 |---|---|---|
-| Open / Close | `door open` / `door close` | One press of the controller's button |
-| Auto | `door auto` | Clears a manual hold, handing control back to the collar |
+| Open | `door open` | Opens and takes **manual control**: nothing automatic moves the door until Auto, across reboots |
+| Close | `door close` | The same, closed. **(asks first)** — an animal outside cannot get in until Auto |
+| Auto | `door auto` | Releases manual control, handing the door back to the collar. Reads "Back to auto" while the door is held |
 | Lock / Unlock | `lock` / `unlock` | Stops the collar opening the door. Does **not** stop an open door closing |
 | Beep | `beep` | Sounds the buzzer. A cheap "is it alive" that touches nothing |
 | Mute / Unmute | `mute` / `unmute` | Silences the door's **routine** sounds. Faults still sound |
@@ -364,10 +375,10 @@ because a threshold is a value you consider, not something you tap by accident:
 
 | Group | Fields | Command |
 |---|---|---|
-| Detection | open / close threshold, dBm | `thresholds` |
+| Detection | open at / close at, dBm | `thresholds` |
 | | close filter: median window, smoothing | `filter` |
 | | open filter: median window, smoothing | `openfilter` |
-| Timing | open dwell, close dwell, minimum interval | `dwell` |
+| Timing | open after, close after, lockout | `dwell` |
 | | door travel time: open leg, close leg | `travel` |
 | | wake press: idle ms before an extra press | `wake` |
 | | stalled close: minutes between attempts, attempts | `retry` |
@@ -375,7 +386,8 @@ because a threshold is a value you consider, not something you tap by accident:
 | | presses per actuation, and the gap | `presses` |
 | | interlock dead time | `gap` |
 | Buzzer | GPIO pin, active/passive, polarity | `buzzer` |
-| Limit switches | open-end pin, closed-end pin, polarity | `sensors` |
+| Sensors | limit switches: open-end pin, closed-end pin, polarity | `sensors` |
+| | vibration sensor pin (-1 for none) | `vibration` |
 | Calling in | settle, minimum interval, heartbeat | `upload` |
 | Device | upload a beacon scan | `scan` |
 | | reset statistics | `resetstats` **(asks first)** |
