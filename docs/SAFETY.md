@@ -310,7 +310,8 @@ Do these in order. Do not skip ahead because the previous step looked fine.
 
 Move this door and you take control of it. That is true whether you press Open
 or Close on the portal, type `o` or `x` at the console, **or move the flap by
-hand** — all three set the same state, and while it is set:
+hand** — all three set the same state, with one exception below — and while it
+is set:
 
 - nothing automatic moves the door, **in either direction**: not the collar,
   not the close dwell, not the schedule;
@@ -323,6 +324,18 @@ version stored a position to hold, and that was worse than useless: a door
 moved by hand or restarted came back asserting one thing while sitting at
 another, and the assertion won. Where the door is now comes from its limit
 switches, so the two cannot disagree.
+
+**The exception: closing it by hand while the collar is at the door does NOT
+take control.** It is still logged, chimed and emailed, but the beacon reopens
+the door. Held shut, that is the one outcome that locks her out. It is also
+exactly what the vendor controller does by itself if an auto-close mode is
+still enabled: on the reference door it left the open limit ~15 s after
+arriving. Before this exception, that alone was enough to shut an animal out
+until somebody sent `door auto`. With a vendor auto-close still on, the door
+now **cycles** while she stands there: closed by the controller, reopened by
+the beacon. Every close mails as uncommanded. If you see that, switch the mode
+off (see COOP-CONVERSION.md). To keep the door shut with her at it on purpose,
+use `x`, `lock close` or the portal; those are commands, not guesses.
 
 **The dangerous case is leaving it CLOSED.**
 

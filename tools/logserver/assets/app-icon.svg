@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <!-- The home-screen icon: the favicon's door and tag on the project page's
+       solder-mask green, full bleed. The mark sits inside the central 80% so
+       the same image is safe as a "maskable" icon, which a launcher may crop
+       to a circle. Rendered to app-icon-*.png; edit this, not the PNGs. -->
+  <rect width="512" height="512" fill="#0D3532"/>
+  <g transform="translate(96 96) scale(1.25)">
+    <rect x="38" y="26" width="180" height="204" rx="18" fill="none" stroke="#5FC9B8" stroke-width="18"/>
+    <path d="M64 52 L150 74 L150 182 L64 204 Z" fill="#5FC9B8" opacity=".35"/>
+    <path d="M64 52 L150 74 L150 182 L64 204" fill="none" stroke="#5FC9B8" stroke-width="10" stroke-linejoin="round"/>
+    <circle cx="40" cy="128" r="16" fill="#E9A23B"/>
+  </g>
+</svg>

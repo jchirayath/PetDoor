@@ -98,6 +98,29 @@ Policy: https://github.com/jchirayath/PetDoor/blob/main/SECURITY.md
 ` 200
 		}
 
+		# ── THE VOICE ASSISTANTS' SERVERS ─────────────────────────────────
+		# Amazon's and Google's servers trade codes for tokens at /oauth/token
+		# (with the client secret) and send each spoken command to
+		# /api/voice/* (with a person's link token). Neither has a sign-in
+		# session to present, so these pass Entra exactly as /ingest does, and
+		# the app checks the credential each carries (petdoor_voice.py). With
+		# PETDOOR_VOICE unset all of them answer 404.
+		#
+		# /oauth/authorize is past the sign-in too, and on purpose: it decides
+		# nothing, it only repacks the platform's request into ONE parameter
+		# and redirects to /api/voice/link. The sign-in's hand-off cannot carry a
+		# query string with `&` in it. /api/voice/link, the consent page where a
+		# person approves a link, is NOT listed, so it falls to Entra below.
+		#
+		# These are the only /api/ paths outside the sign-in. Check after any
+		# edit that the consent page is gated:
+		#   curl -o /dev/null -w '%{http_code}\n' https://<host>/api/voice/link
+		# must be 302 to the identity provider, never 200 or 401.
+		@voice_servers path /oauth/authorize /oauth/token /api/voice/alexa /api/voice/google
+		handle @voice_servers {
+			reverse_proxy petdoor:8080
+		}
+
 		# ── PRIVATE ─────────────────────────────────────────────────────────
 		# Everything else, which is the real log and everything derived from it:
 		# /dashboard, /api/events, /table, /export.csv.
@@ -143,6 +166,13 @@ Policy: https://github.com/jchirayath/PetDoor/blob/main/SECURITY.md
 	# attribute, or third-party asset needs a directive adding here, or moving
 	# into /dashboard.js — prefer the second.
 	#
+	# form-action names Amazon's and Google's account-linking return
+	# addresses because the consent form at /api/voice/link posts here and is
+	# answered with a 303 to one of them, and a browser holds that redirect to
+	# form-action too. The app only ever redirects to the exact address built
+	# from the configured vendor/project id; this only stops the browser
+	# refusing it.
+	#
 	# This vhost only. The http:// block below carries no HSTS on purpose: the
 	# ESP32 posts /ingest over plain HTTP because it cannot afford a TLS
 	# handshake, and HSTS is ignored on a plaintext response anyway.
@@ -152,7 +182,7 @@ Policy: https://github.com/jchirayath/PetDoor/blob/main/SECURITY.md
 		X-Content-Type-Options    "nosniff"
 		Referrer-Policy           "no-referrer"
 		Permissions-Policy        "camera=(), microphone=(), geolocation=(), payment=(), usb=()"
-		Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'"
+		Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self' https://pitangui.amazon.com https://layla.amazon.com https://alexa.amazon.co.jp https://oauth-redirect.googleusercontent.com https://oauth-redirect-sandbox.googleusercontent.com; object-src 'none'"
 		# The upstream announces "PetDoorLog/1.0 Python/3.12.13", which tells a
 		# scanner precisely what to try.
 		-Server

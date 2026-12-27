@@ -478,7 +478,14 @@ ActuationResult request(DoorState target, ActuationSource src, uint32_t nowMs,
 
   if (g_gaveUp) {
     if (!force && target == DOOR_CLOSED) return ACT_GAVE_UP;
-    if (force) {
+    // SRC_FAILSAFE is forced too, but it is NOT a person: it is the reversal
+    // that follows the very stall which exhausted the budget. Letting it reset
+    // the budget erased the give-up on the next tick, and the beacon's close
+    // then went straight through — reversing the reopen mid-travel and driving
+    // onto the obstruction every five minutes, indefinitely. Found by
+    // tests/sim (after_the_retry_budget_the_door_stays_open): eight stalls in
+    // thirty minutes against a limit of three. Invariant 14.
+    if (force && src != SRC_FAILSAFE) {
       // A person is asking. They can see what the firmware cannot, so they get
       // the full attempt budget back.
       g_gaveUp = false;
@@ -507,6 +514,7 @@ ActuationResult request(DoorState target, ActuationSource src, uint32_t nowMs,
 
 void tick(uint32_t nowMs) {
   if (g_door == nullptr) return;
+  g_door->noteClock(nowMs);  // ends the boot grace for good; see door.h
 
   switch (g_phase) {
     case PH_WAKE_WAIT:
@@ -586,6 +594,34 @@ bool consumeResult(Result &out) {
   if (!g_resultPending) return false;
   out = g_result;
   g_resultPending = false;
+  return true;
+}
+
+uint8_t failureLogRows(const Result &r, LogRow out[2]) {
+  if (r.outcome == OUT_NO_MOVE) {
+    out[0] = {LOG_NO_MOVEMENT, static_cast<uint8_t>(r.target), 0};
+    return 1;
+  }
+  if (r.outcome != OUT_STALLED) return 0;
+  // The flags ride on the stall so the server can tell a failsafe reversal
+  // that itself stalled from an ordinary one.
+  out[0] = {LOG_STALLED, static_cast<uint8_t>(r.target), static_cast<int16_t>(r.flags)};
+  // gaveUp is only ever set on a stalled CLOSE, but the target is checked as
+  // well: a GAVE_UP row means "the door is staying open", and that is a claim
+  // about the close budget specifically.
+  if (r.target == DOOR_CLOSED && r.gaveUp) {
+    out[1] = {LOG_GAVE_UP, r.attempt, 0};
+    return 2;
+  }
+  return 1;
+}
+
+bool commitLogRow(const Result &r, LogRow &out) {
+  if (r.outcome != OUT_ARRIVED && r.outcome != OUT_ASSUMED && r.outcome != OUT_UNTIMED) {
+    return false;
+  }
+  out = {r.target == DOOR_OPEN ? LOG_OPEN : LOG_CLOSE, static_cast<uint8_t>(r.source),
+         static_cast<int16_t>(r.flags)};
   return true;
 }
 
@@ -747,13 +783,13 @@ bool startCalibration(uint32_t nowMs, bool maintenanceActive, String &msg) {
   g_calOpenMs = g_calCloseMs = 0;
   calSay("quiet period: nothing may command or move the door");
 
-  char buf[160];
-  snprintf(buf, sizeof(buf),
-           "calibrating: %lu s of quiet first, then one timed travel each way. "
-           "Do not touch the door. It MUST stay still — if it moves on its own "
-           "the vendor controller still has a mode enabled and the run aborts",
-           static_cast<unsigned long>(CAL_QUIET_MS / 1000UL));
-  msg = buf;
+  // Concatenated rather than formatted into a fixed buffer: this ran past a
+  // 160-byte buffer and every door printed it cut off mid-sentence, losing the
+  // instruction not to touch the door (tests/sim, DOOR-3).
+  msg = String("calibrating: ") + String(static_cast<unsigned long>(CAL_QUIET_MS / 1000UL)) +
+        " s of quiet first, then one timed travel each way. Do not touch the door. "
+        "It MUST stay still — if it moves on its own the vendor controller still "
+        "has a mode enabled and the run aborts";
   return true;
 }
 

@@ -28,6 +28,11 @@ void DoorController::begin() {
 
   state_ = DOOR_UNKNOWN;
   hasActuated_ = false;
+  bootGraceOver_ = false;
+}
+
+void DoorController::noteClock(uint32_t nowMs) {
+  if (nowMs >= BOOT_GRACE_MS) bootGraceOver_ = true;
 }
 
 void DoorController::pulse(uint8_t pin) {
@@ -67,7 +72,12 @@ ActuationResult DoorController::check(DoorState target, uint32_t nowMs, bool for
   // worth engineering against — so this is checked before `force`, and a
   // person at the console cannot override it either. They have a hand on the
   // door; thirty seconds is not a hardship.
-  if (target == DOOR_CLOSED && nowMs < BOOT_GRACE_MS) {
+  //
+  // Latched, not a bare `nowMs < BOOT_GRACE_MS`: millis() wraps at 49.7 days,
+  // and the bare test then refused every close — forced ones included — for
+  // thirty seconds of every wrap, as though the door had just booted.
+  noteClock(nowMs);
+  if (target == DOOR_CLOSED && !bootGraceOver_) {
     bootGraceCount_++;
     return ACT_BOOT_GRACE;
   }

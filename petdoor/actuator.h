@@ -140,6 +140,32 @@ void tick(uint32_t nowMs);
 // there is nothing new.
 bool consumeResult(Result &out);
 
+// The event-log rows a finished attempt produces, as data. The control task
+// still does the writing — it owns the log and the RSSI that goes in each row —
+// but WHICH rows, with which detail, is decided here, beside the outcomes it
+// describes. That mapping is what reaches the dashboard and the email, and it
+// used to exist only as three EventLog::record() calls scattered through
+// reportOutcome(), untestable without a door.
+//
+// Two functions rather than one because the control task writes them at two
+// different points — failures where they are announced, the commit after the
+// sensor-health checks — and keeping that order keeps the log byte-identical.
+struct LogRow {
+  LogEventType type;
+  uint8_t detail;
+  int16_t extra;  // the spare column: actuation flags, or 0
+};
+
+// A FAILED attempt: NO_MOVE, or STALLED followed by GAVE_UP when that stall
+// exhausted the close budget. Returns how many rows were written (0-2). An
+// attempt that committed writes nothing here — recording a STALLED for a door
+// that arrived would be the same lie as recording an OPEN for one that did not.
+uint8_t failureLogRows(const Result &r, LogRow out[2]);
+
+// A COMMITTED travel — arrived, assumed or untimed — as the OPEN or CLOSE row,
+// carrying who asked and the flags. False for an attempt that failed.
+bool commitLogRow(const Result &r, LogRow &out);
+
 // A log entry the machine wants written, popped the same way. Kept out of
 // consumeResult() because several can occur within one attempt — a wake press
 // and two retries — and they are worth recording individually: the ratio of

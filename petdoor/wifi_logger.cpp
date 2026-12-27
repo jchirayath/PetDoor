@@ -9,10 +9,10 @@
 #include <WiFiClientSecure.h>
 #endif
 #include <WiFi.h>
-#include <mbedtls/md.h>
 #include <time.h>
 
 #include "eventlog.h"
+#include "wire_auth.h"
 
 // Tell the Arduino core NOT to decide at boot whether a freshly flashed image
 // is good. Left alone it confirms every image before this firmware runs a
@@ -242,62 +242,25 @@ String buildBody() {
   return body;
 }
 
-// HMAC-SHA256 of `body` under `key`, lower-case hex. SHA256 is in mbedTLS
-// already (WPA2 needs it), so this costs microseconds and no extra flash.
+// HMAC-SHA256 of `body` under `key`, lower-case hex. The implementation lives
+// in wire_auth.cpp, beside the reply check, so that tests/server/test_e2e.py can
+// prove the firmware and the server agree on the signed material.
 String signBody(const String &body, const char *key, const String &timestamp) {
-  const mbedtls_md_info_t *info = mbedtls_md_info_from_type(MBEDTLS_MD_SHA256);
-  if (info == nullptr) return String();
-
-  mbedtls_md_context_t ctx;
-  mbedtls_md_init(&ctx);
-  if (mbedtls_md_setup(&ctx, info, 1) != 0) {
-    mbedtls_md_free(&ctx);
-    return String();
-  }
-  mbedtls_md_hmac_starts(&ctx, reinterpret_cast<const unsigned char *>(key), strlen(key));
-  // Sign timestamp + body, not body alone: without the timestamp inside the
-  // signature an eavesdropper could replay an old batch verbatim.
-  mbedtls_md_hmac_update(&ctx, reinterpret_cast<const unsigned char *>(timestamp.c_str()),
-                         timestamp.length());
-  mbedtls_md_hmac_update(&ctx, reinterpret_cast<const unsigned char *>("\n"), 1);
-  mbedtls_md_hmac_update(&ctx, reinterpret_cast<const unsigned char *>(body.c_str()),
-                         body.length());
-  unsigned char out[32];
-  mbedtls_md_hmac_finish(&ctx, out);
-  mbedtls_md_free(&ctx);
-
-  static const char hexd[] = "0123456789abcdef";
-  String hex;
-  hex.reserve(64);
-  for (int i = 0; i < 32; i++) {
-    hex += hexd[out[i] >> 4];
-    hex += hexd[out[i] & 0x0F];
-  }
-  return hex;
+  return WireAuth::signBody(body, key, timestamp);
 }
 
 #if REMOTE_CONFIG
+bool queueOne(const char *line, void *) {
+  char buf[REMOTE_CMD_MAX_LEN] = {0};
+  strncpy(buf, line, sizeof(buf) - 1);
+  return xQueueSend(g_cmdQueue, buf, 0) == pdTRUE;
+}
+
 // Split `body` on newlines and queue each non-empty, non-comment line.
 void enqueueCommands(const String &body) {
   if (g_cmdQueue == nullptr) return;
-  int start = 0;
   int queued = 0, dropped = 0;
-  while (start < static_cast<int>(body.length())) {
-    int nl = body.indexOf('\n', start);
-    if (nl < 0) nl = body.length();
-    String line = body.substring(start, nl);
-    line.trim();
-    start = nl + 1;
-    if (!line.length() || line.startsWith("#")) continue;
-    if (line.length() >= REMOTE_CMD_MAX_LEN) {
-      dropped++;
-      continue;
-    }
-    char buf[REMOTE_CMD_MAX_LEN] = {0};
-    strncpy(buf, line.c_str(), sizeof(buf) - 1);
-    if (xQueueSend(g_cmdQueue, buf, 0) == pdTRUE) queued++;
-    else dropped++;
-  }
+  WireAuth::splitCommands(body, REMOTE_CMD_MAX_LEN, queueOne, nullptr, queued, dropped);
   if (queued || dropped) {
     Serial.printf("[cmd] %d command(s) from the server%s\r\n", queued,
                   dropped ? ", some dropped (queue full or line too long)" : "");
@@ -305,65 +268,40 @@ void enqueueCommands(const String &body) {
 }
 
 // The reply is only obeyed if it carries a valid signature over its own
-// timestamp and body, under the same key the upload was signed with.
+// timestamp, the nonce this upload sent, and its body, under the same key the
+// upload was signed with. WireAuth::judgeReply() decides; this says why.
 //
 // Without this the channel would be an open instruction to any device on the
 // path between door and server: uploads are plain HTTP on purpose, because a
 // TLS handshake costs this chip more heap than it has.
 bool responseTrusted(const String &body, const String &ts, const String &sig) {
-  if (g_nonce[0] == '\0') {
-    // No outstanding nonce means no upload is waiting on a reply, so anything
-    // arriving now is unsolicited by definition.
-    Serial.println(F("[cmd] reply ignored: no request outstanding"));
-    return false;
+  switch (WireAuth::judgeReply(body, ts, sig, g_nonce, LOG_SHARED_KEY)) {
+    case WireAuth::RV_TRUSTED:
+      return true;
+    case WireAuth::RV_NO_REQUEST:
+      Serial.println(F("[cmd] reply ignored: no request outstanding"));
+      return false;
+    case WireAuth::RV_NO_KEY:
+      Serial.println(F("[cmd] reply ignored: no LOG_SHARED_KEY, so it cannot be verified"));
+      return false;
+    case WireAuth::RV_PLAIN_ACK:
+      // The ordinary "nothing queued" acknowledgement. Silence is correct: a
+      // complaint here, on every upload, once read as a dead command channel.
+      return false;
+    case WireAuth::RV_UNSIGNED_ORDERS:
+      Serial.println(F("[cmd] reply ignored: unsigned, and it is not the usual"));
+      Serial.println(F("[cmd] acknowledgement — something sent us orders it cannot sign"));
+      return false;
+    case WireAuth::RV_MALFORMED:
+      Serial.println(F("[cmd] reply ignored: signature malformed"));
+      return false;
+    case WireAuth::RV_BAD_SIGNATURE:
+      Serial.println(F("[cmd] reply ignored: BAD SIGNATURE — the server's key differs, or"));
+      Serial.println(F("[cmd] something on the path is trying to reconfigure this door"));
+      return false;
+    default:
+      return false;
   }
-  if (LOG_SHARED_KEY[0] == '\0') {
-    // No key means no way to tell the server from anyone else. Log uploads can
-    // survive that; taking orders cannot.
-    Serial.println(F("[cmd] reply ignored: no LOG_SHARED_KEY, so it cannot be verified"));
-    return false;
-  }
-  if (!sig.length()) {
-    // The server signs a reply ONLY when it carries commands. An upload that
-    // finds an empty queue gets a plain JSON acknowledgement — `{"received":
-    // N, ...}` — with no signature at all, which is correct and expected.
-    //
-    // Complaining about that was noise on EVERY upload, and worse, it read as
-    // a broken command channel: two separate diagnoses in one session
-    // concluded the server was failing to sign and that remote configuration
-    // was dead, while commands were in fact being delivered and applied
-    // perfectly well. The decision below is unchanged — an unsigned body is
-    // never obeyed — only the complaint is now reserved for a reply that
-    // actually purports to carry orders.
-    const char *p = body.c_str();
-    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
-    if (*p == '\0' || *p == '{') return false;  // the ordinary ack; nothing to obey
-    Serial.println(F("[cmd] reply ignored: unsigned, and it is not the usual"));
-    Serial.println(F("[cmd] acknowledgement — something sent us orders it cannot sign"));
-    return false;
-  }
-  // Signed material is  ts + "\n" + nonce + "\n" + body.  signBody() puts a
-  // newline after its `timestamp` argument, so passing ts+"\n"+nonce yields
-  // exactly that, and matches what the server computes.
-  const String expect = signBody(body, LOG_SHARED_KEY, ts + "\n" + String(g_nonce));
-  if (!expect.length()) return false;
-  // Length-constant compare, so a wrong signature cannot be narrowed down by
-  // timing how long the rejection took.
-  String got = sig;
-  got.trim();
-  got.toLowerCase();
-  if (got.length() != expect.length()) {
-    Serial.println(F("[cmd] reply ignored: signature malformed"));
-    return false;
-  }
-  uint8_t diff = 0;
-  for (size_t i = 0; i < expect.length(); i++) diff |= expect[i] ^ got[i];
-  if (diff) {
-    Serial.println(F("[cmd] reply ignored: BAD SIGNATURE — the server's key differs, or"));
-    Serial.println(F("[cmd] something on the path is trying to reconfigure this door"));
-    return false;
-  }
-  return true;
 }
 #endif  // REMOTE_CONFIG
 

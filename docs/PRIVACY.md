@@ -43,8 +43,13 @@ Per the schema in `tools/logserver/petdoor-logserver.py`:
 | `events` | one row per event: door name, wall-clock time, uptime, boot number, event type, a detail integer, **RSSI**, and one spare integer whose meaning depends on the type |
 | `devices` | current firmware, build, boot count, last seen, and **`last_ip`** |
 | `firmware` | every distinct firmware a door has run, and when |
-| `commands` | every command queued, when it was delivered, and what the door answered |
+| `commands` | every command queued, when it was delivered, and what the door answered, plus **where it came from** (dashboard, Alexa, Google, a timer, the command line) **and the signed-in email of whoever sent it** |
 | `scans` | **discovery dumps — the addresses of nearby Bluetooth devices.** See below |
+| `voice_links` | *only with `PETDOOR_VOICE` on:* **the email of each person who linked Alexa or Google Home**, which platform, when, and a digest of the refresh token. See [VOICE.md](VOICE.md) |
+| `voice_tokens` | digests of the hour-long access tokens, and when each expires |
+| `timers` | each timed command ("close in 30 minutes"): when it was due, **who asked and through which assistant**, and what became of it |
+| `voice_log` | every voice request and its outcome: **who asked, when, through which assistant**, what they asked or were told, and every refusal. The newest 5,000 rows |
+| `voice_links` (events) | *only with `PETDOOR_ALEXA_EVENTS_CLIENT_ID` set:* Amazon's own tokens for sending that person's Alexa a state report, **stored as Amazon issued them**, because they have to be sent back |
 
 `last_ip` is the door's **own LAN address** when it sends the `X-PetDoor-IP`
 header, and otherwise the address the upload appeared to come from — which,
@@ -97,6 +102,9 @@ So:
   [WEB-DASHBOARD.md](WEB-DASHBOARD.md) and [PORTAL.md](PORTAL.md).
 - **Email.** Consequential commands and abnormal resets notify the address you
   configure. Those messages contain the door name and what happened.
+- **Amazon and Google**, if you link a voice assistant: every spoken command
+  passes through them, and they are told whether the door is open whenever
+  they ask. They are not sent the event log. See [VOICE.md](VOICE.md).
 - **The authors.** Nothing. There is no channel by which this project's authors
   receive your data.
 
